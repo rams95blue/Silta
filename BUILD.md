@@ -45,6 +45,11 @@ and publishes a pre-release: your notes, followed by GitHub's list of merged pul
 first-time contributors, so PR authors are credited automatically. The script waits and opens the
 release page when it's up.
 
+**Releasing from the browser instead:** Releases → *Draft a new release* → type a new tag (e.g.
+`Silta7`, target `master`) → paste `release-notes/<version>.md` → *Generate release notes* (adds
+the merged pull requests and their authors) → tick *Set as a pre-release* → *Publish*. GitHub
+builds the DLL and attaches `SILTA_<version>.7z` and `.zip` to that release a few minutes later.
+
 If the GitHub build fails, nothing is published: fix it, then use **Re-run jobs** on the failed
 run in the Actions tab (re-running after a release exists just replaces the archive).
 

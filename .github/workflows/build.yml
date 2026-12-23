@@ -1,6 +1,8 @@
 # Builds silta.dll on every push and pull request (downloadable from the run's
-# "Artifacts" box), and publishes a GitHub pre-release when a Silta* tag is pushed.
-# release.ps1 creates that tag for you; see BUILD.md > "Releasing".
+# "Artifacts" box). When a Silta* tag is pushed (release.ps1 does that) it publishes
+# a pre-release; when a release is published by hand on GitHub (which creates the
+# tag), it attaches the built archives to that release and keeps its text.
+# See BUILD.md > "Releasing".
 name: Build
 
 on:
@@ -8,7 +10,15 @@ on:
     branches: [master]
     tags: ['Silta*']
   pull_request:
+  release:
+    types: [published]
   workflow_dispatch:
+
+# A hand-made release can fire both the tag push and the release event: run
+# them one after the other so the second just replaces the same archives.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
