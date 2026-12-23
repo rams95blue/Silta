@@ -7,7 +7,7 @@ namespace overlay {
 	// SILTA - Finnish for "bridge": Siltanen's field kit, bridging INFRA to your
 	// survey tools. Bump kVersion per release.
 	constexpr const char* kModName = "SILTA";
-	constexpr const char* kVersion = "0.956";
+	constexpr const char* kVersion = "0.966";
 	extern bool  watermark;         // small corner tag with name+version (menu only)
 	extern int   watermarkCorner;   // 0 TL, 1 TR, 2 BL, 3 BR
 	extern std::string watermarkText; // override text (empty = "SILTA v<ver>")
@@ -160,6 +160,7 @@ namespace overlay {
 void LogV(const std::string& msg);
 void LogI(const std::string& msg);
 void LogRaw(const std::string& msg);
+void LogRawC(const char* msg); // same, for functions that contain __try (no std::string allowed)
 void ClearSiltaLog();
 void LogE(const std::string& msg);
 
@@ -204,6 +205,7 @@ namespace overlay {
 		int dumpHeld;   // log full identity of the held object (for [pickup_names])
 		int toggleMenu; // Show / hide ALL overlays (was hardcoded to Insert)
 		int markPosition; // log current map+position (for defining radiation zones etc.)
+		int toggleButtonNav; // switch between hotkeys and the on-screen button toolbar
 	};
 	extern Hotkeys hotkeys;
 
@@ -234,6 +236,13 @@ namespace overlay {
 	extern bool flashlightDebug;         // log flashlight upgraded/on/counter state
 	extern bool flashSubtleTimer;        // show the time/days readout on the subtle skin too
 	void  TickRadiation();               // read m_flgeigerRange each frame
+	extern bool buttonNav;               // on-screen button toolbar replaces hotkeys (togglable on the fly)
+	extern bool buttonNavKeysFallback;   // in button mode, do hotkeys still work as a secondary path?
+	extern float buttonNavIdleAlpha;     // toolbar opacity when not hovered (0 = invisible, 1 = solid)
+	void SetConfigBool(const char* section, const char* key, bool value, bool reload = true); // write to silta.ini (+ reload)
+	void SetConfigValue(const char* section, const char* key, const char* value); // ditto, for text/number keys
+	void  RenderButtonNav();             // the toolbar
+	bool  ButtonNavVisible();            // toolbar currently drawn (for input capture)
 	extern bool bindWizardButtonMenu;    // show the 'Bind keys' button on the main menu (default on)
 	extern bool bindWizardButtonIngame;  // show it in-game at the pause menu too (default off)
 	extern float bindWizardButtonX;      // button X on the menu (-1 = auto, left margin)

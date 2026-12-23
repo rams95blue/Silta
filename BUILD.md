@@ -1,5 +1,9 @@
 # Building the mod DLL
 
+**You don't need to build it to play.** Every release on the
+[Releases page](https://github.com/rams95blue/Silta/releases) has a prebuilt `silta.dll`, and every
+push gets a test build under **Actions** → the run → **Artifacts** (needs a GitHub login).
+
 This is a Visual Studio (MSVC, Win32/x86) project. It must be built on Windows.
 
 ## Requirements
@@ -21,7 +25,28 @@ This is a Visual Studio (MSVC, Win32/x86) project. It must be built on Windows.
      the correctly-named DLL. The Debug and x64 configs produce the wrong filename and/or
      architecture.
 4. Build (**Build → Build Solution**, or Ctrl+Shift+B).
-5. Output: **`xinput1_3_wrapper\Release\silta.dll`**.
+5. Output: **`Bin\Win32\Release\silta.dll`** (in the repo folder).
+
+## Releasing
+Releases are built and published by GitHub Actions (`.github/workflows/build.yml`); the local
+script only checks, commits, tags and pushes.
+
+1. Bump `kVersion` in `xinput1_3_wrapper/game/overlay.h`.
+2. Write `release-notes/<version>.md` in the usual `> Added: / > Fixed: / > Changed:` style.
+   Lines starting with `> ` (and any `Thanks...` line) become the commit message; the whole file
+   becomes the release text.
+3. Double-click **`release.bat`** (or run `release.bat -DryRun` first to see what it would do).
+
+The script refuses to continue if the notes are missing, GitHub already has a release for that
+version, GitHub has commits you haven't pulled, or the local Release|Win32 build fails. Otherwise it
+shows the files it will commit, asks once, commits, tags the next `SiltaN` and pushes. GitHub then
+builds `silta.dll` (fetching the DirectX SDK itself), packs `SILTA_<version>.7z` in the usual layout
+and publishes a pre-release: your notes, followed by GitHub's list of merged pull requests and
+first-time contributors, so PR authors are credited automatically. The script waits and opens the
+release page when it's up.
+
+If the GitHub build fails, nothing is published: fix it, then use **Re-run jobs** on the failed
+run in the Actions tab (re-running after a release exists just replaces the archive).
 
 ## Install the result
 1. Copy the built `silta.dll` into the `infra/` folder (the one containing
@@ -42,3 +67,4 @@ This is a Visual Studio (MSVC, Win32/x86) project. It must be built on Windows.
 | Compiler can't find `d3dx9.h` | Same root cause as above. |
 | DirectX SDK installer error **S1023** | Uninstall newer VC++ 2010 redistributables first (see step 1). |
 | Output DLL has the wrong name | You built Debug or x64 — switch to **Release \| Win32**. |
+| `release.bat` says DXSDK_DIR is not set | Same SDK install as above, or run `release.bat -NoBuild` to let GitHub do the only build. |

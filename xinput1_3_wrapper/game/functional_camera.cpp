@@ -10,6 +10,7 @@
 #include <cmath>
 #include <thread>
 #include <mutex>
+#include <map>
 #include <objidl.h>
 // stdafx.h defines NOMINMAX, but the GDI+ headers use unqualified min/max.
 #include <algorithm>
@@ -20,10 +21,9 @@ using std::max;
 
 using infra::Engine;
 using namespace infra::structs;
-extern std::ofstream g_LogWriter;
 
 // Camera config (defaults; overridden from the ini in load_config()).
-int  mod::functional_camera::outputWidth = 660;   // Crystal-shot 480p (lore default)
+int  mod::functional_camera::outputWidth = 640;   // Crystal-shot 480p (lore default)
 int  mod::functional_camera::outputHeight = 480;
 bool mod::functional_camera::aspectCrop = true;
 bool mod::functional_camera::backbufferCapture = false;
@@ -130,17 +130,35 @@ static TCHAR* GetNextImagePath() {
 		StringCchCopy(dir, MAX_PATH, TEXT("DCIM\\"));
 	}
 
+	// The file itself is written later by the encode worker, so a directory scan
+	// alone can hand the SAME name to two quick shots (the first isn't on disk
+	// yet) and the second photo overwrites the first. Remember what was issued.
+	static std::map<std::wstring, int> s_lastIdx;   // per folder, DSC naming
+	static TCHAR s_lastPath[MAX_PATH] = { 0 };     // timestamp naming
 	if (mod::functional_camera::cameraNaming) {
-		const int idx = FindNextCameraIndex(dir);
+		int idx = FindNextCameraIndex(dir);
+		int& last = s_lastIdx[std::wstring(dir)];
+		if (idx <= last) idx = last + 1;
+		last = idx;
 		swprintf(buf, MAX_PATH, TEXT("%sDSC%05d.%s"), dir, idx, ext);
 	}
 	else {
 		GetLocalTime(&systemTime);
+		const char* mapn = Engine()->get_map_name();
 		swprintf(
 			buf, MAX_PATH, TEXT("%s%S_%d-%02d-%02d_%02d%02d%02d.%s"),
-			dir, Engine()->get_map_name(), systemTime.wYear, systemTime.wMonth, systemTime.wDay,
+			dir, mapn ? mapn : "map", systemTime.wYear, systemTime.wMonth, systemTime.wDay,
 			systemTime.wHour, systemTime.wMinute, systemTime.wSecond, ext
 		);
+		// Two shots in the same second: add _2, _3... instead of overwriting.
+		for (int n = 2; n < 100 && (wcscmp(buf, s_lastPath) == 0 || GetFileAttributes(buf) != INVALID_FILE_ATTRIBUTES); ++n) {
+			swprintf(
+				buf, MAX_PATH, TEXT("%s%S_%d-%02d-%02d_%02d%02d%02d_%d.%s"),
+				dir, mapn ? mapn : "map", systemTime.wYear, systemTime.wMonth, systemTime.wDay,
+				systemTime.wHour, systemTime.wMinute, systemTime.wSecond, n, ext
+			);
+		}
+		StringCchCopy(s_lastPath, MAX_PATH, buf);
 	}
 
 	return buf;
@@ -261,7 +279,8 @@ namespace {
 			int py = atoi(base.substr(0, 4).c_str());
 			int pm = atoi(base.substr(5, 2).c_str());
 			int pd = atoi(base.substr(8, 2).c_str());
-			if (py >= 1 && pm >= 1 && pd >= 1) { y = py; mo = pm; d = pd; }
+			// Range-checked: the month indexes a 12-entry table below.
+			if (py >= 1 && pm >= 1 && pm <= 12 && pd >= 1 && pd <= 31) { y = py; mo = pm; d = pd; }
 		}
 		// Prefer the shared canon table (rolls past midnight); fall back to the old
 		// chapter-number heuristic for maps not in the table.
@@ -598,13 +617,16 @@ static void StretchAndSaveCameraImage(LPDIRECT3DDEVICE9 dev, IDirect3DSurface9* 
 
 #define CHECK_D3D_RESULT(func, msg) \
 	if ((func) != D3D_OK) { \
-		g_LogWriter << (msg) << std::endl; \
-		g_LogWriter.flush(); \
+		LogRaw(msg); \
 		goto release; \
 	}
 
 	if (!GetClientRect(Base::Data::hWindow, &rect)) {
-		g_LogWriter << "StretchAndSaveCameraImage(): GetClientRect() failed (error: " << std::hex << GetLastError() << std::dec << ")" << std::endl;
+		{
+			char eb[96];
+			sprintf_s(eb, sizeof(eb), "StretchAndSaveCameraImage(): GetClientRect() failed (error: %lx)", GetLastError());
+			LogRaw(eb);
+		}
 		rect = Base::Data::HACK_clientRect;
 	}
 
@@ -858,8 +880,8 @@ static void StretchAndSaveCameraImage(LPDIRECT3DDEVICE9 dev, IDirect3DSurface9* 
 	// Fallback: save the source texture directly at its native resolution. This
 	// path always works even if scaling failed, so a photo still gets written.
 	if (!saved) {
-		g_LogWriter << "StretchAndSaveCameraImage(): scaled save failed; saving native "
-			<< srcDesc.Width << "x" << srcDesc.Height << std::endl;
+		LogRaw("StretchAndSaveCameraImage(): scaled save failed; saving native "
+			+ std::to_string(srcDesc.Width) + "x" + std::to_string(srcDesc.Height));
 		const HRESULT fh = texForFallback != nullptr
 			? D3DXSaveTextureToFile(path, fmt, texForFallback, nullptr)
 			: D3DXSaveSurfaceToFile(path, fmt, pSrcSurface, nullptr, nullptr);
@@ -870,7 +892,7 @@ static void StretchAndSaveCameraImage(LPDIRECT3DDEVICE9 dev, IDirect3DSurface9* 
 
 	if (saved && !fastPathSpawned) {
 		// Sync-fallback bookkeeping (fast path did all of this before spawning).
-		g_LogWriter << "StretchAndSaveCameraImage(): Successfully saved image!" << std::endl;
+		LogRaw("StretchAndSaveCameraImage(): Successfully saved image!");
 		g_SessionPhotos.push_back(path);
 		const TCHAR* wbase2 = path;
 		for (const TCHAR* p = path; *p; ++p) if (*p == TEXT('\\') || *p == TEXT('/')) wbase2 = p + 1;
@@ -880,9 +902,8 @@ static void StretchAndSaveCameraImage(LPDIRECT3DDEVICE9 dev, IDirect3DSurface9* 
 			overlay::ShowToast(mod::functional_camera::toastLabel + narrow2, mod::functional_camera::toastSeconds);
 		}
 	} else if (!saved) {
-		g_LogWriter << "StretchAndSaveCameraImage(): FAILED to save image" << std::endl;
+		LogRaw("StretchAndSaveCameraImage(): FAILED to save image");
 	}
-	g_LogWriter.flush();
 #undef CHECK_D3D_RESULT
 
 release:
@@ -923,7 +944,8 @@ static bool ExtractAndSaveCameraImageInner(LPDIRECT3DDEVICE9 pDevice, const CInf
 		return true;
 	}
 
-	const char* map_name = Engine()->get_map_name();
+	const char* map_name_raw = Engine()->get_map_name();
+	const char* map_name = map_name_raw ? map_name_raw : "?"; // never stream/concat a null
 	const int texId = freezeFrame->m_pImage->m_nTextureId;
 	{
 		// Always log the id (not verbose-gated): it's the single most useful line
@@ -939,15 +961,14 @@ static bool ExtractAndSaveCameraImageInner(LPDIRECT3DDEVICE9 pDevice, const CInf
 	// entry still faults and still needs the SEH guard - you can't tell a freed
 	// entry from a live one just by looking at the id.)
 	if (texId < 0 || texId > 1000000) {
-		g_LogWriter << "camera: freeze-frame texture id out of range (" << texId << ") - photo skipped" << std::endl;
-		g_LogWriter.flush();
+		LogRaw("camera: freeze-frame texture id out of range (" + std::to_string(texId) + ") - photo skipped");
 		return true;
 	}
 
 	const CMatSystemTexture* tex = Engine()->MaterialSystem_GetTextureById(texId);
 
 	if (tex == nullptr) {
-		g_LogWriter << "tex was null in " << map_name << std::endl;
+		LogRaw(std::string("tex was null in ") + map_name);
 		return true;
 	}
 
@@ -971,7 +992,7 @@ static bool ExtractAndSaveCameraImageInner(LPDIRECT3DDEVICE9 pDevice, const CInf
 	if (srcCTex == nullptr) {
 		const CTexture* direct = tex->m_pTexture;
 		if (direct != nullptr && direct->m_pTextureHandles != nullptr && direct->m_pTextureHandles[0] != nullptr) {
-			g_LogWriter << "camera: using entry m_pTexture fallback in " << map_name << std::endl;
+			LogRaw(std::string("camera: using entry m_pTexture fallback in ") + map_name);
 			srcCTex = direct;
 		}
 	}
@@ -984,19 +1005,19 @@ static bool ExtractAndSaveCameraImageInner(LPDIRECT3DDEVICE9 pDevice, const CInf
 	Texture_t** texHandles = srcCTex->m_pTextureHandles;
 
 	if (texHandles == nullptr) {
-		g_LogWriter << "texHandles was null in " << map_name << std::endl;
+		LogRaw(std::string("texHandles was null in ") + map_name);
 		return true;
 	}
 
 	if (texHandles[0] == nullptr) {
-		g_LogWriter << "texHandles[0] was null in " << map_name << std::endl;
+		LogRaw(std::string("texHandles[0] was null in ") + map_name);
 		return true;
 	}
 
 	IDirect3DTexture9* srcTex = texHandles[0]->m_pTexture0;
 	IDirect3DSurface9* srcSurf = nullptr;
 	if (srcTex == nullptr || srcTex->GetSurfaceLevel(0, &srcSurf) != D3D_OK || srcSurf == nullptr) {
-		g_LogWriter << "camera: failed to get freeze-frame surface" << std::endl;
+		LogRaw("camera: failed to get freeze-frame surface");
 		return true;
 	}
 	StretchAndSaveCameraImage(pDevice, srcSurf, srcTex);
@@ -1017,8 +1038,7 @@ static void CaptureBackBufferAndSave(LPDIRECT3DDEVICE9 dev) {
 	IDirect3DSurface9* resolved = nullptr; // non-MSAA RT for the resolve
 	IDirect3DSurface9* sysSurf = nullptr;
 	if (dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb) != D3D_OK || bb == nullptr) {
-		g_LogWriter << "camera: GetBackBuffer failed (backbuffer capture)" << std::endl;
-		g_LogWriter.flush();
+		LogRaw("camera: GetBackBuffer failed (backbuffer capture)");
 		return;
 	}
 	D3DSURFACE_DESC d;
@@ -1036,9 +1056,8 @@ static void CaptureBackBufferAndSave(LPDIRECT3DDEVICE9 dev) {
 			if (dev->GetRenderTargetData(copySrc, sysSurf) == D3D_OK) {
 				StretchAndSaveCameraImage(dev, sysSurf, nullptr);
 			} else {
-				g_LogWriter << "camera: GetRenderTargetData failed even after resolve - "
-					"backbuffer capture unavailable here" << std::endl;
-				g_LogWriter.flush();
+				LogRaw("camera: GetRenderTargetData failed even after resolve - "
+					"backbuffer capture unavailable here");
 			}
 		}
 	}
@@ -1063,11 +1082,9 @@ static bool ExtractAndSaveCameraImage(LPDIRECT3DDEVICE9 pDevice, const CInfraCam
 	if (crashed) {
 		// No std::string temporaries here: this frame uses __try, so it must not
 		// contain anything requiring object unwinding. The caller shows the toast.
-		g_LogWriter << "camera: access violation caught during photo save - photo "
+		LogRawC("camera: access violation caught during photo save - photo "
 			"skipped (stale freeze-frame/texture pointer, typically after loading a save or "
-			"alt-tabbing - the game rebuilds its textures and recreates them lazily)"
-			<< std::endl;
-		g_LogWriter.flush();
+			"alt-tabbing - the game rebuilds its textures and recreates them lazily)");
 	}
 	// Toast whenever the shot was skipped for ANY reason (AV, or a null in the
 	// walk like texHandles-null in fullscreen), not just the AV case.

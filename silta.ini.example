@@ -3,94 +3,739 @@
 ; sketchbook, calculator, study outlook, contact sheet, report, gauge,
 ; watermark, log...) has its own 'enabled' key in its own section below.
 ; Bottom-right success-counters overlay.
+
 [features]
+; ===== Core feature toggles =====
+; These three are the original merged modules. Every OTHER feature
+; (notes, sketchbook, calculator, study outlook, contact sheet, report,
+; gauge, watermark, log...) has its own 'enabled' key in its own section
+; below.
+; Bottom-right success-counters overlay.
 success_counters = true
 ; Save photos taken with the in-game camera to the DCIM folder.
 functional_camera = true
 ; Flashlight/camera battery + OS-coin overlay.
 inventory_overlay = true
 
+[overlay]
 ; ===== Overlay style =====
 ; 0 = auto-size by resolution, otherwise a pixel font size.
-[overlay]
 font_size = 0
 ; Hex RRGGBB. Normal counter text.
 text_color = FFFFFF
 ; Hex RRGGBB. Counter text once a category is fully complete.
-complete_color = 00FF00
+complete_color = 27CE27
 ; Hex RRGGBB. Map-name title and inventory labels.
 title_color = 666666
 ; Window background opacity: 0.0 (clear) .. 1.0 (opaque).
-background_alpha = 0.30
+background_alpha = 0.3
 ; Gap in px between the overlays and the screen edges.
 margin = 10
 ; Anchor corner: top-left | top-right | bottom-left | bottom-right
 counters_corner = bottom-right
+; Anchor corner: top-left | top-right | bottom-left | bottom-right
 inventory_corner = top-left
 ; native = squared/bordered HUD style; debug = plain ImGui look.
 theme = native
-; Show the 'SILTA - Bind keys' button on the MAIN MENU (press-to-capture rebinder
-; that records the real key you press - fixes binds on non-US layouts).
-bind_wizard_button_menu = true
-; Also show it IN-GAME at the pause menu (ESC). Off by default.
-bind_wizard_button_ingame = false
-; Button position (px, top-left origin). -1 = auto (bottom-left, over the version).
-bind_wizard_button_x = -1
-bind_wizard_button_y = -1
-toggle_menu = Insert
-; Log current map + player position (ZONE-MARK line + toast) - for collecting
-; coordinates, e.g. to define [radiation_zones]
+; Show a hotkey tip bar at the top when the cursor is out (phone/menu).
+hotkey_tips = true
+; Fade the hotkey tip bar out after tip_fade_seconds (off = stays while cursor is out).
+tip_fade = true
+; Seconds the tip bar stays before fading (when tip_fade = true).
+tip_fade_seconds = 8
+; ===== Focus fade (immersion) =====
+; When on, the counters overlay rests nearly transparent and 'wakes up'
+; to full visibility for a few seconds whenever a tally changes (a
+; successful photo, a repair...) or the mouse hovers it, then sinks back.
+focus_fade_counters = false
+; Same for the inventory overlay (wakes on battery/coin pickups).
+focus_fade_inventory = false
+; Idle transparency percent while resting (90 = faint ghost, 0 = opaque).
+focus_transparency = 90
+; How long the overlay stays fully visible after an event.
+focus_seconds = 2.5
+; Fade in/out time (seconds) between resting and visible.
+focus_ramp = 0.35
+; Remember dragged overlay/notes/sketch window positions across game restarts.
+save_layout = true
+; Counters/inventory window border as R,G,B,A (0-255 each). Empty = theme
+; default. Examples: 255,140,0,255 (orange) - ,,,0 (alpha only: no border).
+border_color = 
+; Auto-close edit mode (unlock via F11) after this many seconds without
+; dragging, so you can't get stuck in placement mode. Blank or 0 = never.
+edit_autoclose = 10
+; Re-snap the counters and inventory to their corners on every map load,
+; re-measured at their current size (they auto-adjust as values change).
+auto_align = false
+; Colour palette preset: default | osmo (amber) | ncg (navy) | corruption (red).
+palette = default
+; Title the counters with the real in-world location (e.g. 'Bergmann Tunnels').
+location_names = true
+
+[experimental]
+; ===== Experimental (obsolete) =====
+; Attempts at fixing specific edge cases that did NOT pan out in testing.
+; Kept for reference only - leave them all false; none is a real fix.
+;
+; backbuffer_capture: capture photos from the back buffer instead of the
+; game's freeze-frame texture. Saves after a save-load, but captures the
+; composited screen (camera model/hand visible) - NOT the clean photo.
+backbuffer_capture = false
+; force_backbuffer_render: draw the overlay onto the real back buffer.
+; Aimed to keep the overlay visible with post-processing off; did not fix it.
+force_backbuffer_render = false
+; present_render: draw the overlay in Present() instead of EndScene().
+; Same goal as above; also did not fix the post-processing case.
+present_render = false
+; *** EXPERIMENTAL / READ-ONLY debug *** Log a value at engine.dll+offset
+; on every photo (verbose log only), for reverse-engineering the load
+; counter <-> photo failure correlation. Reads nothing if the offset is
+; out of range; never writes. The offset is build-specific and means
+; nothing on another INFRA version - this is a probe, not a fix.
+engine_counter_probe = false
+; Hex offset into engine.dll for the probe above, e.g. 0x120D91. Empty = off.
+engine_counter_offset = 
+
+[camera]
+; ===== Camera photos =====
+; Saved photo resolution. Default 640x480 = the IMAGE-IN Crystal-shot's
+; in-lore 480p. Presets you might want:
+;   640  x 480   Crystal-shot 480p (lore-accurate, default)
+;   1280 x 720   720p
+;   1920 x 1080  1080p
+;   0    x 0     native capture (full engine resolution)
+; photo_height 0 with a width set = height follows the game aspect.
+photo_width = 640
+photo_height = 480
+; When the target aspect differs from the capture: crop (a real camera
+; crops its sensor - centered window, default) or stretch (distorts).
+aspect = crop
+; EXIF camera identity written into every JPEG (the in-lore camera is the
+; IMAGE-IN Crystal-shot). Change to anything you like.
+exif_make = IMAGE-IN
+exif_model = Crystal-shot
+; EXIF Software tag. Empty = 'SILTA v<version>' automatically.
+exif_software = 
+; jpg (smaller files) or png (lossless).
+format = jpg
+; Scaling filter when resizing: linear (smoother) or point (sharp).
+upscale_filter = linear
+; Photo file names: camera (DSC00001.jpg, digital-camera style)
+; or timestamp (<map>_<datetime>, the original scheme).
+naming = camera
+; Show a brief toast when a photo is saved.
+save_toast = true
+; How long the save toast stays, in seconds (0 = disable the toast).
+toast_seconds = 0.5
+; Cosmetic text shown before the photo name in the save toast.
+toast_label = saved to microSD\DCIM\
+; Stamp a visible N.C.G. survey caption (location, date, surveyor) onto the photo.
+burn_in = true
+; Embed EXIF metadata (camera make/model, date, location) into JPEG photos.
+exif = true
+; EXIF capture timestamp, format YYYY:MM:DD HH:MM:SS. The date is also the
+; base date used when exif_datetime_auto is on.
+exif_datetime = 2016:08:08 12:00:00
+; Approximate the photo's time-of-day from the map's chapter (INFRA runs
+; across one day, ~08:00 in c1 to ~23:00 in c10). The epilogue is canonically
+; a different day; set this false to use a fixed exif_datetime instead.
+exif_datetime_auto = true
+; *** DEBUG ONLY *** - normally NOT needed (the origin offset is built in).
+; If a game patch ever moves it: console (developer 1), getpos, paste the
+; three numbers after 'setpos' here (trailing ;setang is harmless), press
+; F6 and stand still ~1 s - SILTA locks the new offset (toast + log).
+calibrate = 
+; Caption top-line colour (hex RRGGBB).
+burn_in_accent_color = FFEB96
+; Caption bottom-line colour (hex RRGGBB).
+burn_in_text_color = E6E6E6
+; Caption look: 'band' = classic dark strip with two lines; 'plain' = the
+; same two lines with a drop shadow, no strip; 'minimal' = one small quiet
+; line (name + date) with a shadow.
+burn_in_style = band
+; Put the caption along the top edge instead of the bottom.
+burn_in_top = false
+; Caption band darkness: 0 = solid black strip, 1 = no strip (text only).
+burn_in_band = 0.35
+; Sort photos into per-site subfolders, e.g. DCIM\HammerValleyReservoir\.
+subfolders = true
+; Append every photo (file, site, time, coords) to DCIM\survey_log.txt.
+survey_log = true
+; Include an N.C.G. asset tag (site + filename) in the EXIF description.
+asset_tag = true
+; *** DEBUG ONLY *** Player-origin source for EXIF coordinates. Leave at 0
+; = built-in (offset 0x2C). Set a positive byte offset to override it if a
+; future patch moves the struct, or -1 to disable coordinates entirely.
+player_origin_offset = 0
+; Map coordinates to EXIF GPS tags. Cosmetic mapping: the world origin is
+; anchored where Stolland canonically sits - the open Baltic Sea between
+; Sweden (NE) and Denmark (S), per the Stalburg wiki - so photo viewers
+; drop your survey pins on Stolland's waters.
+exif_gps = true
+; GPS latitude at world origin (default: Stolland, Baltic Sea).
+gps_lat0 = 57
+; GPS longitude at world origin (default: Stolland, Baltic Sea).
+gps_lon0 = 19
+; World units per degree of latitude/longitude (for exif_gps).
+gps_units_per_degree = 100000
+; Player-struct offset (hex/dec) of m_flgeigerRange - the geiger/radiation
+; intensity (smaller = closer to a source). 0xDE4 from this build's
+; UpdateGeigerCounter. Feeds the (planned) proportional photo grain. 0 = off.
+radiation_offset = 0xDE4
+; Add radiation 'grain' (speckle) to photos taken in radiation. Binary: it
+; keys off the geiger (m_flgeigerRange), so it works on maps that use it
+; (e.g. infra_ee_wasteland). On name-matched maps with no live geiger (the
+; reactor) it fires on ~half your shots at random. Radiation maps only.
+photo_radiation_noise = true
+; Grain amount, 0 (none) .. 1 (heavy).
+radiation_noise_strength = 0.5
+; Speckle look: 'rgb' = saturated red/green/blue hot pixels with some
+; white/cyan/magenta - what a real sensor does under radiation; 'bw' =
+; black/white film fog; 'white' = white-only.
+radiation_noise_color = rgb
+; 'speckle' = single pixels; 'clusters' = some hits bloom into 2x2-ish
+radiation_noise_pattern = clusters
+; Immersion: photos taken in radiation have a chance (scaled by dose) of the
+; saved file's METADATA being corrupted - garbled EXIF text, an impossible
+; or wiped timestamp, scrambled GPS. The image and file always open fine;
+; only the recorded data is damaged, as if the sensor/clock took hits. Very
+; rarely (heavy dose) the burned-in date on the photo itself glitches too.
+radiation_exif_corruption = true
+; Multiplier on the corruption probability (0 = never, 1 = default, >1 more).
+radiation_exif_chance = 1
+; Also grain the burned-in caption (radiation doesn't respect the stamp).
+; false keeps the caption clean and readable.
+radiation_noise_over_caption = false
+; [DEBUG] Log the live geiger value ~1/s (even with verbose off) so you can
+; confirm it drops near a radiation area. Turn off once verified.
+radiation_readout = false
+
+[counters]
+; ===== Per-category counter rows =====
+; *_color: hex RRGGBB for that row (rows still turn complete_color when done).
+; *_show: set false to hide that row entirely.
+defects_color = E0E0E0
+defects_show = true
+corruption_color = FF6E6E
+corruption_show = true
+repairs_color = 6ED1FF
+repairs_show = true
+geocaches_color = FFD96E
+geocaches_show = true
+flowmeters_color = B58CFF
+flowmeters_show = true
+; How a finished category is shown: color (flip to complete_color),
+; check (append a checkmark), or dim (fade the row).
+complete_style = color
+; Show an overall completion line (Total: cur / max (pct%)).
+show_total = true
+; Use the game's own wording for the rows (Photo spots / Corruption docs / etc.).
+canon_labels = false
+; Show a brief progress popup (per-category %, next achievement) when the cursor is out.
+show_progress = true
+; Seconds the progress popup stays before fading.
+progress_seconds = 5
+
+[inventory]
+; ===== Battery overlay colours (hex RRGGBB) =====
+flashlight_color = FFE08A
+camera_color = 8AD0FF
+oscoins_color = FFD96E
+; Draw a small battery glyph next to the flashlight and camera lines.
+battery_icons = true
+; Show what you're holding with E (the held object's name), read from the
+; player's networked heldObject field. Off by default.
+show_held = false
+; Show a Flashlight: upgraded line once you have the flashlight upgrade.
+show_flashlight_upgrade = false
+; Novelty tally: counts each object you pick up (hold with E) whose
+; name contains this text, case-insensitive. e.g. osmo counts beers.
+; Empty = off.
+pickup_watch = 
+; Label shown before the pickup tally, e.g. Osmo olut.
+pickup_label = Picked up
+; Draw a coin glyph next to OS Coins (appears once you have at least 1).
+coin_icon = true
+; Digital battery gauge near the bottom of the screen. Without a charge
+; offset (below) it can only show the battery COUNT, appearing briefly
+; when it changes. With the offset set it tracks the real charge live.
+flashlight_gauge = true
+; *** DEBUG ONLY *** LIVE flashlight charge source. Leave at 0 = built-in
+; (offset 0x184C, percent of
+; the current battery, found via SILTA autoscan - works on the current
+; game build). Set a positive byte offset to override it if a future
+; game patch moves the struct (re-run charge_autoscan to find it), or
+; -1 to disable the live gauge (falls back to battery count).
+flashlight_charge_offset = 0
+; Full-gauge value. 0 = auto (1000 with charge offset, 10 for count).
+flashlight_gauge_max = 0
+; *** DEBUG ONLY *** - normally NOT needed (the charge offset is built in).
+; If a game patch ever moves it: turn this on, flashlight ON ~15 s, and
+charge_autoscan = false
+; How long the gauge lingers after the last charge drop. The flashlight
+; drains 1 unit every ~2 s, so values under ~2.5 make the gauge blink
+; between ticks instead of staying up.
+flashlight_gauge_seconds = 3
+; Smooth fade-out duration (seconds) at the end of the linger.
+flashlight_gauge_fade = 0.4
+; Show the % text (and the spare-battery count) on the gauge.
+flashlight_gauge_numbers = false
+; Cosmetic 'days remaining' shown under the gauge for the UPGRADED flashlight
+; (the late-game one, which is effectively infinite) - pure flavour, counts
+; down slowly with flashlight-on time. 0 = off. The NORMAL flashlight instead
+; shows its real time-to-empty, estimated live. Both only appear on the
+; 'default' or 'custom' gauge skin (the 'subtle' default stays clean).
+upgraded_days = 60
+; Gauge skin: default (instrument panel), subtle (slim transparent bar),
+; or custom (panel layout with the colors below).
+flashlight_gauge_skin = subtle
+; Gauge screen position (top-left corner, pixels). -1 -1 = automatic
+; bottom-center. Easiest way to set it: unlock overlays (F11) and drag
+; the gauge with the mouse - the position saves here automatically.
+gauge_x = -1
+gauge_y = -1
+; Custom gauge colors (hex RRGGBB), used when flashlight_gauge_skin = custom.
+gauge_custom_bg = 0C0E12
+gauge_custom_frame = 46546E
+gauge_custom_label = 96AAC8
+gauge_custom_fill_high = 78DC78
+gauge_custom_fill_mid = EBC85A
+gauge_custom_fill_low = EB5A50
+; Comma-separated map-name fragments where the inventory overlay is hidden
+; entirely (maps that never use it - the office prologue has no flashlight
+; or camera). Add more fragments if other maps follow the same logic.
+hidden_maps = 
+; Show the time-left readout on the SUBTLE gauge skin too (it's hidden there
+; by default). Normal flashlight = real battery time; upgraded = the cosmetic
+; days countdown. Only affects the subtle skin.
+flashlight_subtle_timer = false
+; Log the flashlight state ~1/s (even with verbose off): upgraded flag
+; @0x18A4, on/off, and whether the charge/battery counters were found. Use
+; it to see why the gauge is (not) showing for the upgraded flashlight.
+flashlight_debug = false
+
+[binocular]
+; Binocular zoom mask: two-circle viewport drawn over the game while the
+; zoom key is held (default middle mouse, like INFRA/Portal 2).
+enabled = true
+; Activation key (vk hex/dec). 0x04 = middle mouse.
+key = 0x04
+; Hide the scope while the phone/call is out (also fixes ESC state-flip).
+hide_on_phone = true
+; Hide the scope while the flashlight is ON (flashlightEnabled @0x1848).
+hide_on_flashlight = false
+; OPTIONAL player-struct offset (hex/dec) of a 'camera is out' flag; when
+; that int is non-zero the scope hides. Empty = disabled. There is no
+; verified offset yet - find one in Cheat Engine and put it here to enable.
+camera_offset = 
+; false = hold to look, true = press to toggle.
+toggle = true
+; 0-255 darkness of the mask outside the circles (255 = solid black).
+opacity = 255
+; Edge feather in pixels (higher = softer circle edge).
+softness = 24
+; Circle radius as a fraction of screen height.
+radius = 0.46
+; Half-distance between the two eyes as a fraction of screen width.
+separation = 0.13
+; Mask colour R,G,B (0-255). Default black.
+color = 0,0,0
+; Fade in/out duration in milliseconds.
+fade_ms = 120
+; Play the phone deploy/holster jacket sound on zoom in/out. OFF: the
+; playgamesound route isn't firing reliably on the current build, so it's
+; disabled until fixed - the sound_deploy/sound_holster names below are
+; kept for when it works again.
+sound = false
+; Soundscript played on zoom in (playgamesound <name>).
+sound_deploy = Item.Deploy
+; Soundscript played on zoom out.
+sound_holster = Item.Holster
+; EHANDLE offset (hex/dec) of the active weapon. When it resolves to phone_class the scope hides. Find it with [speedrun] scan_offsets while the phone is out - look for 'SCAN handle @0x... -> class=infra_phone'. Empty = off.
+phone_weapon_offset = 0x890
+; Classname that counts as 'phone out' for phone_weapon_offset.
+phone_class = infra_phone
+; EXPERIMENTAL, off. Would drive the scope off m_iFOV instead of the key
+; toggle, but INFRA doesn't route its zoom through this field on the tested
+; build, so it's disabled. Leave false; the scope uses the key toggle.
+fov_gate = false
+; Player-struct offset (hex/dec) of m_iFOV (int). 0xC10 on this build.
+fov_offset = 0xC10
+; FOV at or below which counts as 'zoomed' (scope shown). The default FOV
+; is wider than this; the binocular zoom is much narrower.
+fov_zoom_max = 60
+
+[notes]
+; ===== Notes scratchpad =====
+; A resizable/movable window to jot puzzle/secret/ARG notes; text is saved to
+; silta_notes.txt. Toggle with the notes hotkey.
+enabled = true
+; Hex RRGGBB for the notes text.
+text_color = EBEBDC
+; Notes skin: ncg (memo letterhead) | pad (yellow legal pad) | plain |
+; geolog (geocache log) | custom (colors below).
+skin = ncg
+; Custom-skin colors (hex RRGGBB / RRGGBBAA), used when skin = custom.
+; rule/margin with alpha 00 = no ruled lines / no margin line.
+custom_paper = F5F5ED
+custom_ink = 1A1F33
+custom_rule = 7896CC00
+custom_margin = D25A5A00
+; Auto-open the notes window whenever the cursor is out (phone/menu).
+open_with_phone = false
+; Text size multiplier for the notes window (1.0 = default).
+font_scale = 1
+
+[sketch]
+; ===== Sketchbook (NCG survey sketch sheet) =====
+; A paintable canvas; export saved to sketches\NCG_SURVEY_#####.png.
+enabled = true
+; Square canvas resolution in pixels (used when width/height are 0).
+size = 1000
+; Canvas width in pixels (0 = use 'size'). Set width AND height for a
+; rectangular page. The canvas keeps this exact shape in-game: you can
+; only resize/enlarge the window (it letterboxes), never distort the page.
+width = 0
+; Canvas height in pixels (0 = use 'size').
+height = 0
+; Draw a faint survey grid + an N.C.G. title block on the page.
+survey_sheet = true
+; Transparent page so you can trace over the in-game scenery.
+transparent = false
+; Canvas display: false = crisp (point sampling, no edge fringe),
+; true = smooth (bilinear, softer but can fringe stroke edges).
+smooth = true
+; Starting brush size (1-40).
+default_brush = 4
+; Starting brush: 0 Pen, 1 Marker (soft), 2 Spray, 3 Chalk, 4 Square,
+; 5 Pencil, 6 Highlighter (translucent), 7 Splatter.
+default_brush_type = 0
+; Sketchbook colors (hex RRGGBB, or RRGGBBAA where alpha matters).
+; paper_color = window background; ink_color = toolbar text;
+paper_color = F7F5EB
+ink_color = 141A29
+grid_color = 6E7D966E
+letterhead_color = 141E4B
+; Starting ink colour (hex RRGGBB).
+default_ink = 1A1F66
+
+[survey]
+; ===== Survey identity (sketch title block + photo caption) =====
+; Surveyor name stamped on sketches and burned into photos.
+surveyor = M. SILTANEN
+; In-world survey base date (day 1) stamped on sketches and photos, DD.MM.YYYY.
+date = 08.08.2016
+; Advance the date/time per map to match INFRA's canon timeline: the game
+; starts the morning of the base date and crosses midnight into the next day
+; at officeblackout (so the reactor/endings read 09.08.2016). Also drives the
+; EXIF time when exif_datetime_auto is on. Off = use the fixed date above.
+date_auto = true
+
+[calculator]
+; ===== N.C.G. field calculator =====
+; Calculator with scientific, programmer (bases/bitwise) and text/cipher
+; (hex<->ASCII, Caesar) modes, plus structural-analyst helpers.
+enabled = true
+; Startup mode: basic | scientific | programmer | text.
+mode = basic
+; Custom-skin colors (hex RRGGBB), used when skin = custom. Easiest way
+; to edit them: the calculator's in-game Style tab + 'Save to silta.ini'.
+custom_window = 1C1F21
+custom_button = 333840
+custom_button_hover = 4D545E
+custom_button_active = 66571F
+custom_accent = 8C9EBF
+custom_display = FFBD33
+custom_display_bg = 0D0F0D
+; Calculator skin: ncg (default instrument) or osmo (Osmo Olut beer theme).
+skin = ncg
+
+[ending]
+; ===== N.C.G. study outlook =====
+; Panel turning your photo/corruption tallies into the game's ending thresholds.
+enabled = true
+
+[contact_sheet]
+; ===== Photo contact sheet =====
+; Thumbnail grid of this session's photos with a click-to-isolate zoom view.
+enabled = true
+; Contact sheet order: name | date_new (newest first) | date_old. Pinned
+; photos (star in the viewer) always sort first.
+sort = name
+
+[speedrun]
+; Show an on-screen run timer (accumulates during gameplay, pauses in
+; menus). For speedrunning.
+show_timer = false
+; Draw horizontal speed in Hammer units/sec, themed to the overlay (like a
+; styled cl_showpos). Needs velocity_offset set to actually read a number.
+show_velocity = false
+; Label the position readout as 'X: Y: Z:' instead of three bare numbers.
+position_axis = false
+; Draw player position X Y Z (like cl_showpos). Needs position_offset.
+show_position = false
+; Player-struct offset (hex/dec) of m_vecOrigin (3 floats). Empty = off. Find it in Cheat Engine like velocity; logged so you can confirm it's sane.
+position_offset = 0x2C
+; OFFSET FINDER: dumps probe_count floats from here to silta.log once/sec. Sweep near health (0x210) while moving to spot velocity (changes) or position (big coords). Empty = off.
+probe_offset = 
+; How many consecutive floats the probe dumps (1-24).
+probe_count = 8
+; AUTO-FINDER (no Cheat Engine needed). Sweeps the whole player struct and reports likely velocity/position offsets to silta.log every 2s. Turn on, then WALK for a few seconds and STAND STILL a few times; look for 'SCAN vel?' / 'SCAN pos?' lines, copy the offsets into velocity_offset / position_offset, then turn this back off.
+scan_offsets = false
+; Pop a 'Death #n' toast when you die (the death counter still increments either way).
+death_toast = false
+; Speedrun panel starting position, pixels from the top-left. It's still
+panel_x = 12
+panel_y = 12
+; Panel background opacity, 0 (invisible) .. 1 (solid).
+bg_alpha = 0.35
+; Panel text/size scale (1.0 = normal, 1.5 = bigger, 0.8 = smaller).
+scale = 1
+; Player-struct offset (hex/dec) of m_vecVelocity (3 floats). 0x168 was found
+velocity_offset = 0x168
+; Count deaths next to the timer / in the end report. Requires
+; health_offset below (found via Cheat Engine). Off by default.
+count_deaths = false
+; Hex offset of the player's m_iHealth within the server entity. 0x210 was
+; read from server.dll's datadesc for this INFRA build; verify in the log
+; (enable count_deaths - it prints 'player health = N' on change). Empty =
+; death counter disabled.
+health_offset = 0x210
+; Include run time (and deaths, if counted) in the end-of-game report.
+timer_in_report = true
+
+[radiation_zones]
 ; ============================ RADIATION ZONES ============================
-; Hand-placed radiation volumes for maps where the game's geiger can't tell SILTA
-; where the radiation is. Inside a zone, photos get radiation grain (needs
-; photo_radiation_noise = true); outside every zone they're clean. Any map with at
-; least one zone turns OFF the '~random on name-matched maps' fallback for it.
-;
-; Up to 64 zones (zone1..zone64), each a SPHERE or a BOX keyed to a map fragment:
-;   SPHERE: zoneN = <map> <x> <y> <z> <radius> [strength] [ramp_sec]
-;   BOX:    zoneN = <map> box <x1> <y1> <z1> <x2> <y2> <z2> [strength] [ramp_sec]
-;
-;   map       part of the map name (e.g. 'reactor' matches infra_c10_m2_reactor)
-;   x y z     sphere CENTER, world units (a big room is ~500-1000 across)
-;   radius    sphere radius in units
-;   x1..z2    two opposite box CORNERS (any order)
-;   strength  optional 0..1 grain for this zone; overrides radiation_noise_strength
-;   ramp_sec  optional; if > 0 exposure BUILDS over cumulative in-zone time (~20%
-;             on entry, full after this many seconds; pauses when you leave, resets
-;             per map). Omit = instant.
-;
-; Optional companion, one per zone:
-;   zoneN_trigger = <x> <y> <z> <radius>
-;     Zone stays ASLEEP until the player first touches this sphere, then arms for
-;     the rest of the map.
-;
-; Collect coordinates in-game: bind [hotkeys] mark_position, stand on the spot,
-; press it -> a ZONE-MARK line (map + x y z) goes to silta.log. Mark box corners,
-; or a center + a wall for a sphere radius.
-;
-; Defaults below: reactor (turbine hall box, wakes at a trigger then ramps ~5 min;
-; + the chamber beneath it) and bunker (lab / demon core / uranium hangar).
+; Hand-placed radiation volumes for maps where the game's geiger can't tell
+; SILTA where the radiation is (the reactor reads a flat value). Inside a
 zone1 = reactor box -540 -395 -135 710 400 545 0.7 300
+; zone1 sleeps until this small sphere is touched (per map) - the spot where
+; the reactor radiation actually starts ramping. Format: x y z radius.
 zone1_trigger = -136 527 34 120
+; The lower reactor chamber (surveyed) - deadlier, full grain immediately.
 zone2 = reactor 7 -3 -1080 250 1.0
-; Bunker laboratory (demon core room), the demon core itself, and the uranium
-; hangar - all surveyed in-game.
+; Bunker LABORATORY (surveyed) - 'above-average radiation', demon core room.
 zone3 = bunker box -7443 -3414 -104 -6820 -2997 52 0.85
+; The demon core itself - small, maximum radiation.
 zone4 = bunker -6927 -3295 -43 90 1.0
+; Bunker URANIUM HANGAR (surveyed) - the cylinder storage room.
 zone5 = bunker box -6676 -4437 -435 -6057 -2863 -181 0.8
 
 [radiation_ambient]
 ; =========================== AMBIENT RADIATION ==========================
-; Map-wide random radiation baseline, applied everywhere the player is NOT inside
-; a [radiation_zones] volume. For maps that are radioactive all over.
+; A map-wide random radiation baseline, applied everywhere the player is
+; NOT standing inside a [radiation_zones] volume. Use it for maps that are
+; radioactive all over rather than in one spot.
+;
 ;   <map_fragment> = <base 0..1> [variance 0..1]
-;   base      center grain for every photo on the map
-;   variance  optional random swing: each photo picks base +/- variance (0..1)
-; Precedence: inside a zone -> zone wins; outside -> this ambient; zone-map with no
-; ambient entry -> clean outside its zones.
+;
+;   <map_fragment>  part of the map name, like the zones above.
+;   base            center grain amount for every photo on the map.
+;   variance        optional random swing: each photo picks a value in
+;                   base +/- variance (clamped 0..1). Omit = steady 'base'.
+;
+; Precedence: inside a zone -> the zone wins; outside -> this ambient value;
+; a zone-map with no ambient entry -> clean outside its zones.
+; Add any number of maps. Defaults:
+; roof - mild, with wide random lows and highs.
 roof = 0.35 0.3
+; wasteland: fixed-high with some random.
 wasteland = 0.8 0.2
+; bunker: low background everywhere; the lab/hangar/demon-core zones spike it.
 bunker = 0.2 0.15
+
+[health]
+; Max Payne-style silhouette health bar (debug). Fills green->red with
+; the player's health, read at [speedrun] health_offset. Off by default.
+show_bar = false
+; Health value treated as 100%% full for the bar.
+max = 100
+; true = vertical gradient inside the fill (liquid look), false = flat.
+fill_gradient = true
+; Silhouette height in pixels when the SVG art loads. A loose 'health.svg' next to the game exe overrides the embedded art (edit + reload to iterate).
+bar_px = 110
+; true = no window background panel behind the silhouette.
+no_background = false
+; Draw the HP number under the silhouette.
+show_hp = true
+; Fill colour R,G,B (0-255) at full health. Default = INFRA mushroom green.
+fill_full = 95,225,110
+; Fill colour R,G,B at low health (the fill lerps full->low as HP drops).
+fill_low = 220,60,55
+; Colour R,G,B of the drained (unfilled) part of the silhouette.
+empty_color = 38,40,46
+
+[log]
+; ===== Logging =====
+; Verbose silta.log: timestamps every line, flushes immediately (so a crash
+; leaves the last action in the log), and adds debug breadcrumbs. Turn on when
+; hunting a bug or filing a report.
+verbose = false
+
+[watermark]
+; ===== Version watermark =====
+; Small white 'SILTA v1.0' tag, shown ONLY in the main menu.
+enabled = true
+; Corner: 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right.
+corner = 3
+; Main-menu watermark text. Empty = "SILTA v<version>" automatically.
+; Set to any string to override it.
+text = 
+
+[report]
+; ===== End-of-game survey report =====
+; On reaching an ending map, write NCG_Survey_Report.txt to the game folder
+; and show a themed in-game popup with the verdict.
+enabled = true
+; Comma-separated map-name fragments that count as 'the end'; the report
+; fires when the current map name contains any of them.
+ending_maps = infra_c11_ending_1,infra_c11_ending_2,infra_c11_ending_3
+; How long the report popup stays on screen.
+popup_seconds = 12
+; *** DEBUG ONLY *** Press this key to force the end-of-game report (file
+; + popup) from the current counters, for testing. Empty = disabled.
+; Accepts names/hex/decimal like [hotkeys], e.g. X.
+debug_trigger = 
+; Add 'Reading M:SS' to the report - total wall time spent with a document
+; open (currentDocument valid). Hidden if under a second.
+show_reading = true
+; Add 'Pickups N' + 'Favorite <name> xM' to the report - every held-object
+; grab, and the most-grabbed one (friendly label / targetname / model).
+show_pickups = true
+; The map that counts as 'the beginning'. A run that starts here plants a
+; marker in the save, so the report stays valid across save/load; a
+; chapter-select / mid-game start is stamped PARTIAL.
+start_map = infra_c1_m1_office
+; When the start map loads fresh, reset the session timer / deaths / pickups
+; so a full run measures only that run.
+reset_on_start = true
+
+[ui]
+; ===== Button navigation (hotkey-free mode) =====
+; ON: an on-screen toolbar (top-center) with a button per feature - Counters,
+; Batteries, Study, Contact, Notes, Sketch, Calc, Edit, Reload, Hide all - is
+; the primary way to open things, so hotkeys become optional. It shows while
+; the cursor is up (main menu / pause / a SILTA window open), captures the
+; mouse only while hovered, and hides the bind wizard + hotkey tip bar.
+; Switch on the fly with the toggle_button_nav hotkey (default End) or the
+; toolbar's 'Keys mode' button. OFF = conventional hotkeys.
+button_nav = false
+; In button mode, keep hotkeys working as a secondary path (true) or turn
+; them off entirely so only the buttons act (false). The toggle_button_nav
+; key always works either way.
+button_nav_keys_fallback = true
+; Toolbar opacity while the mouse isn't on it: 1 = solid, 0.35 = faded, 0.05 =
+; nearly invisible. Always fully opaque when hovered.
+button_nav_idle_alpha = 0.35
+
+[hotkeys]
+; Switch between conventional hotkeys and the on-screen button toolbar.
+toggle_button_nav = End
+; ===== Hotkeys =====
+; Show / hide ALL overlays. This is the main key and IS rebindable (it used
+; to be locked to Insert). Key format for every hotkey below: a name like
+; Insert / Home / End / Space / Delete / PgUp, an F-key like F5, a single
+; letter or digit like K or 5, or a raw virtual-key code in hex like 0x2D.
+; Leave a key blank to keep its built-in default; set it to 0 to unbind it.
+toggle_menu = Insert
+; Show the 'SILTA - Bind keys' button on the MAIN MENU. Opens a press-to-
+; capture rebinding wizard that records the real key you press - the fix for
+; binds not working on non-US keyboard layouts. Saves to silta_binds.ini.
+bind_wizard_button_menu = true
+; Also show that button IN-GAME at the pause menu (ESC). Off by default so it
+; only appears on the main menu.
+bind_wizard_button_ingame = false
+; Button position on the menu in pixels. -1 = auto (bottom-left, over the
+; INFRA version). Set both x and y to place it yourself (top-left origin).
+bind_wizard_button_x = -1
+bind_wizard_button_y = -1
+; Log the current map + player position (ZONE-MARK line in silta.log) and
+; toast it - for collecting coordinates, e.g. to define [radiation_zones].
+; Blank = unbound.
+mark_position = 
+; ===== Hotkeys =====
+; Keys accept names (F1..F12, INSERT, HOME, A..Z, NUMPAD0..9...), hex
+; (0x74) or decimal virtual-key codes (116).
+; ===== Hotkeys (Win32 virtual-key codes; 0 = disabled) =====
+; F6=0x75 F7=0x76 F8=0x77 F9=0x78 F10=0x79 F11=0x7A F12=0x7B. INS still toggles all.
+; Reload this ini live (colors/corners/sizes) without restarting.
+reload_config = F6
+; Show/hide the counters overlay.
+toggle_counters = F7
+; Show/hide the battery overlay.
+toggle_inventory = F8
+; Move counters to the next screen corner.
+cycle_counters_corner = F9
+; Move inventory to the next screen corner.
+cycle_inventory_corner = F10
+; Unlock to drag overlays with the mouse; lock snaps them back.
+toggle_lock = F11
+; Snap both overlays back to their configured corners.
+reset_position = F12
+; Show/hide the notes scratchpad.
+toggle_notes = F4
+; Show/hide the NCG sketchbook.
+toggle_sketch = F3
+; Show/hide the field calculator (incl. cipher/programmer tools).
+toggle_calculator = F2
+; Show/hide the study-outlook (ending predictor) panel.
+toggle_ending = F1
+; Show/hide the photo contact sheet.
+toggle_contact = F5
+; Truncate silta.log (0xBF = the / key). Handy before reproducing a bug.
+clear_log = 0xBF
+; Log the FULL identity of the object you're holding (class + targetname +
+; model + handle) to silta.log, plus a toast. Grab a prop with E, press this,
+; then copy a distinctive token into [pickup_names]. Empty = disabled.
+dump_held = 
+; Hotkey tip bar styling (hex RRGGBB). Empty = follow the overlay theme
+; colors (complete_color for keys, text_color for descriptions).
+key_color = 
+text_color = 
+; *** EXPERIMENTAL *** Input fallback. If hotkeys do nothing on a machine
+; (verbose silta.log shows NO 'hotkey: keydown' lines), the window isn't
+; delivering key messages to the overlay. Set true to poll the keys each
+; frame instead (only while the game window is focused). Set [log] verbose
+; = true to see 'hotkey: poll fired' lines confirming it works.
+use_polling = false
+; *** EXPERIMENTAL *** Strongest input fallback: a system-wide low-level
+; keyboard hook (WH_KEYBOARD_LL) that catches keys at the OS level, before
+; the game, independent of window messages / raw input / fullscreen. Use
+; if BOTH the normal hotkeys and use_polling do nothing. Verbose logs
+; 'lowlevel: key vk=..' for every key so you can confirm it receives input.
+; Single-player only; a global keyboard hook may trip anti-cheat elsewhere.
+low_level_hook = false
+
+[tweaks]
+; ===== Engine tweaks (ADVANCED, off by default) =====
+; Runs console commands on each map load via IVEngineClient.
+; engine_interface: leave blank to auto-try common versions, or set one.
+; clientcmd_index: IVEngineClient::ClientCmd vtable slot - VERIFY before enabling,
+; a wrong index can crash. Any other key here is treated as a command to run,
+; e.g.  captions = closecaption 1
+enabled = false
+engine_interface = 
+clientcmd_index = 7
+; *** DEBUG ONLY *** Key -> console-command binds. Press the key in-game
+; to run the command (works during normal play, no need to open the
+; overlay). Keys accept names/hex/decimal like [hotkeys]. All empty by
+; default. Requires enabled = true above. Examples:
+;   bind1_key = 0     bind1_cmd = ent_fire !picker unlock
+;   bind2_key = 9     bind2_cmd = ent_fire !picker lock
+;   bind3_key = HOME  bind3_cmd = incrementvar mat_postprocess_enable 0 1 1
+;   bind4_key = END   bind4_cmd = incrementvar developer 0 1 1
+bind1_key = 
+bind1_cmd = 
+bind2_key = 
+bind2_cmd = 
+bind3_key = 
+bind3_cmd = 
+bind4_key = 
+bind4_cmd = 
+bind5_key = 
+bind5_cmd = 
+bind6_key = 
+bind6_cmd = 
 
 ; ================================ SILTA ================================
 ;

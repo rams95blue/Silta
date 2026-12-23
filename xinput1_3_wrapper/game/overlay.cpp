@@ -29,6 +29,9 @@ void LogV(const std::string&); // silta.log verbose (defined in infra.cpp)
 #include "counters.h"
 #include "functional_camera.h"
 #include "SimpleIni.h" // bind wizard reads/writes silta_binds.ini
+#include <imgui/imgui_internal.h> // ImGuiItemFlags_SelectableDontClosePopup
+
+extern bool g_LogVerbose; // defined in infra.cpp (verbose logging switch)
 #include "infra.h"
 using infra::Engine;
 #include <map>
@@ -202,7 +205,7 @@ namespace {
 	const MapTime kMapTimes[] = {
 		// Day 1 (08.08) - Act 1
 		{ "office", 480 }, { "reserve1", 540 }, { "reserve2", 570 }, { "reserve3", 600 },
-		{ "tunnel1", 660 }, { "tunnel2", 690 }, { "tunnel3", 720 }, { "tunnel4", 750 },
+		{ "tunnel", 660 }, { "tunnel1", 660 }, { "tunnel2", 690 }, // infra_c3_m1_tunnel has no digit { "tunnel3", 720 }, { "tunnel4", 750 },
 		{ "furnace", 810 }, { "tower", 840 },
 		{ "watertreatment", 900 }, { "sewer2", 960 }, { "sewer", 930 },
 		// Act 2
@@ -263,7 +266,7 @@ std::string overlay::InLoreSurveyDate() {
 		int pd = atoi(overlay::surveyDate.substr(0, 2).c_str());
 		int pm = atoi(overlay::surveyDate.substr(3, 2).c_str());
 		int py = atoi(overlay::surveyDate.substr(6, 4).c_str());
-		if (pd >= 1 && pm >= 1 && py >= 1) { d = pd; mo = pm; y = py; }
+		if (pd >= 1 && pd <= 31 && pm >= 1 && pm <= 12 && py >= 1) { d = pd; mo = pm; y = py; } // month indexes a 12-entry table
 	}
 	AddDays(y, mo, d, mins / 1440);
 	char b[16];
@@ -272,6 +275,10 @@ std::string overlay::InLoreSurveyDate() {
 }
 
 
+// Monotonic milliseconds for UI timers. The wall clock (CurrentTimeMillis) can
+// jump when Windows syncs the time, which froze or skipped toasts and fades.
+static long long NowMs() { return static_cast<long long>(GetTickCount64()); }
+
 // Toast state (brief on-screen confirmation).
 static std::string g_ToastText;
 static long long    g_ToastShownMs = 0;
@@ -279,7 +286,7 @@ static long long    g_ToastDurationMs = 0;
 void overlay::ShowToast(const std::string& text, float seconds) {
 	if (seconds <= 0.0f) { g_ToastText.clear(); return; }
 	g_ToastText = text;
-	g_ToastShownMs = CurrentTimeMillis();
+	g_ToastShownMs = NowMs();
 	g_ToastDurationMs = static_cast<long long>(seconds * 1000.0f);
 }
 
@@ -292,7 +299,7 @@ void overlay::ShowReport(const std::string& title, const std::string& body, floa
 	if (seconds <= 0.0f) return;
 	g_ReportTitle = title;
 	g_ReportBody = body;
-	g_ReportShownMs = CurrentTimeMillis();
+	g_ReportShownMs = NowMs();
 	g_ReportDurationMs = static_cast<long long>(seconds * 1000.0f);
 }
 
@@ -329,6 +336,7 @@ overlay::Hotkeys overlay::hotkeys = {
 	0,      // dumpHeld (unbound by default)
 	VK_INSERT, // toggleMenu (Show / hide overlay)
 	0,      // markPosition (unbound by default)
+	VK_END, // toggleButtonNav (switch hotkeys <-> button toolbar)
 };
 
 // ----- Notes scratchpad backing store -----
@@ -573,7 +581,7 @@ static void RenderCounters() {
 
 	long long now;
 
-	now = CurrentTimeMillis();
+	now = NowMs();
 
 	const ImGuiStyle& style = ImGui::GetStyle();
 
@@ -623,7 +631,7 @@ static void RenderCounters() {
 		g_FocusCounters.hovered = CursorIsVisible() && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
 	}
 
-	ImGui::TextColored(overlay::titleColor, overlay::title.value.c_str()); // map name
+	ImGui::TextColored(overlay::titleColor, "%s", overlay::title.value.c_str()); // map name ("%s": text is never a format)
 
 	for (int i = 0; i < static_cast<int>(overlay::lines.size()); i++) {
 		if (i < overlay::CategoryCount && !overlay::categoryVisible[i]) {
@@ -645,13 +653,13 @@ static void RenderCounters() {
 			color = line.nameColor;
 		}
 
-		ImGui::TextColored(color, line.name.c_str());
+		ImGui::TextColored(color, "%s", line.name.c_str());
 		ImGui::SameLine(valueColumn);
-		ImGui::TextColored(line.valueColor, line.value.c_str());
+		ImGui::TextColored(line.valueColor, "%s", line.value.c_str());
 	}
 
 	if (overlay::showTotal) {
-		ImGui::TextColored(overlay::titleColor, totalStr.c_str());
+		ImGui::TextColored(overlay::titleColor, "%s", totalStr.c_str()); // contains "(50%)" - must not be a format
 	}
 
 	g_CountersRenderedH = ImGui::GetWindowSize().y; // for inventory stacking
@@ -778,7 +786,7 @@ static void RenderInventory() {
 	ImDrawList* dl = ImGui::GetWindowDrawList();
 	for (size_t i = 0; i < lines.size(); i++) {
 		// Text first, glyph trailing the number: "Flashlight: 3 [icon]".
-		ImGui::TextColored(colors[i], lines[i].c_str());
+		ImGui::TextColored(colors[i], "%s", lines[i].c_str()); // pickup_label is user text
 		if (iconCol > 0.0f && drawIcon[i]) {
 			ImGui::SameLine(0.0f, 6.0f);
 			const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -1288,7 +1296,8 @@ bool overlay::WantsToCapture(UINT uMsg) {
 		(overlay::calcEnabled && overlay::calcShown) ||
 		(overlay::endingEnabled && overlay::endingShown) ||
 		(overlay::contactEnabled && overlay::contactShown) ||
-		overlay::BindWizardActive();
+		overlay::BindWizardActive() ||
+		overlay::ButtonNavVisible();
 	if (!typingWindowOpen) {
 		return false;
 	}
@@ -1347,6 +1356,7 @@ static bool CursorIsVisible() {
 // Top-centre tip bar listing every active hotkey; shown only while the cursor is
 // out (e.g. phone/menu), so it stays out of the way during normal play.
 static void RenderHotkeyTips() {
+	if (overlay::buttonNav) return; // hotkeys are secondary/moot in button mode
 	static long long shownSince = 0;
 
 	if (!overlay::hintsEnabled || !CursorIsVisible()) {
@@ -1354,7 +1364,7 @@ static void RenderHotkeyTips() {
 		return;
 	}
 
-	const long long now = CurrentTimeMillis();
+	const long long now = NowMs();
 	if (shownSince == 0) {
 		shownSince = now;
 	}
@@ -1412,6 +1422,9 @@ static void RenderHotkeyTips() {
 	row(hk.toggleCalculator, "Field calculator");
 	row(hk.toggleEnding, "Study outlook");
 	row(hk.toggleContact, "Contact sheet");
+	row(hk.toggleButtonNav, "Switch to button toolbar");
+	row(hk.markPosition, "Mark position (log)");
+	row(hk.dumpHeld, "Dump held item (log)");
 
 	std::sort(rows.begin(), rows.end(),
 		[](const std::pair<int, std::string>& a, const std::pair<int, std::string>& b) { return a.first < b.first; });
@@ -1456,7 +1469,7 @@ static void RenderToast() {
 	if (g_ToastText.empty() || g_ToastDurationMs <= 0) {
 		return;
 	}
-	const long long elapsed = CurrentTimeMillis() - g_ToastShownMs;
+	const long long elapsed = NowMs() - g_ToastShownMs;
 	if (elapsed >= g_ToastDurationMs) {
 		return;
 	}
@@ -1509,6 +1522,9 @@ unsigned int overlay::radiationOffset = 0xDE4; // m_flgeigerRange (from server U
 bool         overlay::radiationReadout = false;
 bool         overlay::flashlightDebug = false;
 bool         overlay::flashSubtleTimer = false;
+bool         overlay::buttonNav = false;
+bool         overlay::buttonNavKeysFallback = true;
+float        overlay::buttonNavIdleAlpha = 0.35f;
 bool         overlay::bindWizardButtonMenu = true;
 bool         overlay::bindWizardButtonIngame = false;
 float        overlay::bindWizardButtonX = -1.0f;
@@ -1912,12 +1928,16 @@ float overlay::PhotoRadiationNoise() {
 }
 
 void overlay::TickRadiation() {
-	if (overlay::radiationOffset == 0 || Engine() == nullptr) return;
+	if (Engine() == nullptr) return;
 	void* player = Engine()->CGlobalEntityList__FindEntityByName(nullptr, "!player");
 	if (player == nullptr) return;
-	float v = 0.0f;
-	if (!ReadPlayerFloats(player, overlay::radiationOffset, &v, 1)) return;
-	g_RadiationRange = v;
+	// The geiger read is optional: zones, triggers and ramps below must keep
+	// working with radiation_offset = 0 (or a read that fails on another build) -
+	// they used to be skipped entirely, silently disabling every zone.
+	float v = -1.0f;
+	const bool haveGeiger = (overlay::radiationOffset != 0) &&
+		ReadPlayerFloats(player, overlay::radiationOffset, &v, 1);
+	g_RadiationRange = haveGeiger ? v : -1.0f;
 	// Radiation-map detection for photo grain: latch once the geiger drops below
 	// "safe" (1000); reset when the map changes.
 	const char* mn = (Engine() != nullptr) ? Engine()->get_map_name() : nullptr;
@@ -1927,7 +1947,7 @@ void overlay::TickRadiation() {
 		g_InZoneMs = 0.0f; // fresh exposure clock per map
 		for (overlay::RadZone& zn : overlay::radZones) zn.armed = false; // triggers re-arm per map
 	}
-	if (v >= 0.0f && v < 900.0f) g_MapHadRadiation = true;
+	if (haveGeiger && v >= 0.0f && v < 900.0f) g_MapHadRadiation = true;
 	// User-defined radiation zones (spheres): evaluate whether this map has any
 	// and whether the player is inside one. Authoritative for the photo grain.
 	g_MapHasZones = false; g_InZone = false;
@@ -1974,7 +1994,7 @@ void overlay::TickRadiation() {
 		}
 		g_ZoneTick = zt;
 	}
-	if (overlay::radiationReadout) {
+	if (overlay::radiationReadout && haveGeiger) {
 		ScanRadiationDose(player); // hunt the 0->1000 dose accumulator
 		const unsigned long long now = GetTickCount64();
 		if (now >= g_RadLogNext) {
@@ -2031,7 +2051,7 @@ static void RenderReport() {
 	if (g_ReportBody.empty() || g_ReportDurationMs <= 0) {
 		return;
 	}
-	const long long elapsed = CurrentTimeMillis() - g_ReportShownMs;
+	const long long elapsed = NowMs() - g_ReportShownMs;
 	if (elapsed >= g_ReportDurationMs) {
 		return;
 	}
@@ -2130,20 +2150,27 @@ static void RenderReport() {
 // briefly while the cursor is out (phone), like a notification.
 static void RenderProgress() {
 	static long long shownSince = 0;
+	// Sticky hover: while the mouse is over the popup it neither fades nor times
+	// out. Cleared whenever it stops being drawn so it can't resurrect later.
+	static bool hovered = false;
 
 	if (!overlay::showProgress || !CursorIsVisible()) {
 		shownSince = 0;
+		hovered = false;
 		return;
 	}
-	const long long now = CurrentTimeMillis();
+	const long long now = NowMs();
 	if (shownSince == 0) shownSince = now;
 
 	float alpha = 1.0f;
 	const long long fadeStartMs = static_cast<long long>(overlay::progressSeconds * 1000.0f);
 	const long long fadeDurMs = 700;
+	// Keep it up (and restart its timer) while the mouse is over it, so it can be
+	// read instead of fading out from under the cursor.
+	if (hovered) shownSince = now;
 	const long long elapsed = now - shownSince;
-	if (overlay::progressSeconds > 0.0f) {
-		if (elapsed >= fadeStartMs + fadeDurMs) return; // shown only briefly
+	if (overlay::progressSeconds > 0.0f && !hovered) {
+		if (elapsed >= fadeStartMs + fadeDurMs) { hovered = false; return; } // shown only briefly
 		if (elapsed > fadeStartMs) alpha = 1.0f - static_cast<float>(elapsed - fadeStartMs) / static_cast<float>(fadeDurMs);
 	}
 
@@ -2162,7 +2189,21 @@ static void RenderProgress() {
 
 	ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
 	ImGui::SetNextWindowBgAlpha((overlay::backgroundAlpha < 0.6f ? 0.88f : overlay::backgroundAlpha) * alpha);
-	ImGui::SetNextWindowPos(ImVec2(static_cast<float>(clientWidth) * 0.5f, 40.0f), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.0f));
+	// Sits below the button-navigation toolbar when that's on; otherwise low
+	// enough to clear the hotkey tip bar's top edge.
+	const float progressY = overlay::buttonNav ? 92.0f : 60.0f;
+	// Force the position when the mode actually changes (and on the first frame
+	// if the toolbar is already on, since the baked default layout holds the
+	// toolbar-off spot). Any other frame stays FirstUseEver so a position the
+	// player dragged themselves still sticks.
+	static int lastNavMode = -1;
+	const int navMode = overlay::buttonNav ? 1 : 0;
+	ImGuiCond posCond = ImGuiCond_FirstUseEver;
+	if (lastNavMode != navMode) {
+		if (lastNavMode != -1 || navMode == 1) posCond = ImGuiCond_Always;
+		lastNavMode = navMode;
+	}
+	ImGui::SetNextWindowPos(ImVec2(static_cast<float>(clientWidth) * 0.5f, progressY), posCond, ImVec2(0.5f, 0.0f));
 	ImGuiWindowFlags pf = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
 		ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_AlwaysAutoResize;
 	if (!overlay::saveLayout) pf |= ImGuiWindowFlags_NoSavedSettings;
@@ -2192,6 +2233,8 @@ static void RenderProgress() {
 		}
 	}
 
+	hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem |
+		ImGuiHoveredFlags_RootAndChildWindows);
 	ImGui::End();
 	ImGui::PopStyleVar();
 }
@@ -2648,6 +2691,20 @@ namespace {
 		} while (FindNextFile(h, &fd));
 		FindClose(h);
 	}
+	// Thumbnails are decoded SMALL (fit in kCSThumbPx), never at full size: the
+	// sheet lists every photo in DCIM from every session, and full-resolution
+	// textures for all of them could exhaust the 32-bit game's memory. Only the
+	// photo open in the isolated view gets a full-size texture (one slot).
+	const UINT kCSThumbPx = 192;
+	IDirect3DTexture9* g_CSFullTex = nullptr;
+	std::wstring g_CSFullPath;
+	int g_CSFullW = 0, g_CSFullH = 0;
+
+	void CSReleaseFull() {
+		if (g_CSFullTex != nullptr) { g_CSFullTex->Release(); g_CSFullTex = nullptr; }
+		g_CSFullPath.clear(); g_CSFullW = g_CSFullH = 0;
+	}
+
 	void CSScan() {
 		// Release cached textures so a rescan reflects on-disk changes. Without
 		// this, a reused filename (e.g. DSC00001 after you delete the old photos
@@ -2656,6 +2713,7 @@ namespace {
 			if (kv.second.tex != nullptr) kv.second.tex->Release();
 		}
 		g_CSCache.clear();
+		CSReleaseFull();
 		g_CSFiles.clear();
 		g_CSMtime.clear();
 		CSLoadPins();
@@ -2682,8 +2740,22 @@ namespace {
 		LogV("contact: scanned DCIM, " + std::to_string(g_CSFiles.size()) + " photos");
 	}
 
-	IDirect3DTexture9* CSLoad(LPDIRECT3DDEVICE9 dev, const std::wstring& path, int& w, int& h, bool& pending) {
+	// w/h always report the photo's ORIGINAL size (for aspect and zoom).
+	IDirect3DTexture9* CSLoad(LPDIRECT3DDEVICE9 dev, const std::wstring& path, int& w, int& h, bool& pending, bool full = false) {
 		pending = false;
+		if (full) {
+			if (g_CSFullTex != nullptr && g_CSFullPath == path) { w = g_CSFullW; h = g_CSFullH; return g_CSFullTex; }
+			CSReleaseFull();
+			D3DXIMAGE_INFO info;
+			IDirect3DTexture9* t = nullptr;
+			if (D3DXCreateTextureFromFileEx(dev, path.c_str(), D3DX_DEFAULT_NONPOW2, D3DX_DEFAULT_NONPOW2,
+				1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, D3DX_DEFAULT, D3DX_DEFAULT, 0, &info, nullptr, &t) == D3D_OK) {
+				g_CSFullTex = t; g_CSFullPath = path;
+				g_CSFullW = static_cast<int>(info.Width); g_CSFullH = static_cast<int>(info.Height);
+			}
+			w = g_CSFullW; h = g_CSFullH;
+			return g_CSFullTex;
+		}
 		auto it = g_CSCache.find(path);
 		if (it != g_CSCache.end()) { w = it->second.w; h = it->second.h; return it->second.tex; }
 		// Not cached yet: only decode if this frame still has budget. Otherwise
@@ -2692,18 +2764,27 @@ namespace {
 		if (g_CSLoadBudget <= 0) { pending = true; w = h = 0; return nullptr; }
 		--g_CSLoadBudget;
 		CSItem item = { nullptr, 0, 0, true };
-		D3DXIMAGE_INFO info;
-		IDirect3DTexture9* t = nullptr;
 		char np[MAX_PATH] = { 0 };
 		WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1, np, sizeof(np) - 1, nullptr, nullptr);
-		LogV(std::string("contact: loading texture ") + np);
-		if (D3DXCreateTextureFromFileEx(dev, path.c_str(), D3DX_DEFAULT_NONPOW2, D3DX_DEFAULT_NONPOW2,
-			1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, D3DX_DEFAULT, D3DX_DEFAULT, 0, &info, nullptr, &t) == D3D_OK) {
-			item.tex = t; item.w = static_cast<int>(info.Width); item.h = static_cast<int>(info.Height);
-			LogV("contact: texture loaded OK");
-		} else {
-			LogE(std::string("contact: texture load FAILED for ") + np);
+		LogV(std::string("contact: loading thumbnail ") + np);
+		D3DXIMAGE_INFO info;
+		if (D3DXGetImageInfoFromFileW(path.c_str(), &info) == D3D_OK && info.Width > 0 && info.Height > 0) {
+			UINT tw = info.Width, th = info.Height;
+			if (tw > kCSThumbPx || th > kCSThumbPx) {
+				if (tw >= th) { th = (th * kCSThumbPx) / tw; tw = kCSThumbPx; }
+				else          { tw = (tw * kCSThumbPx) / th; th = kCSThumbPx; }
+				if (tw < 1) tw = 1;
+				if (th < 1) th = 1;
+			}
+			IDirect3DTexture9* t = nullptr;
+			if (D3DXCreateTextureFromFileEx(dev, path.c_str(), tw, th, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED,
+				D3DX_DEFAULT, D3DX_DEFAULT, 0, nullptr, nullptr, &t) == D3D_OK) {
+				item.tex = t;
+				item.w = static_cast<int>(info.Width);
+				item.h = static_cast<int>(info.Height);
+			}
 		}
+		if (item.tex == nullptr) LogE(std::string("contact: thumbnail load FAILED for ") + np);
 		g_CSCache[path] = item;
 		w = item.w; h = item.h;
 		return item.tex;
@@ -2796,6 +2877,7 @@ static void RenderContactSheet(LPDIRECT3DDEVICE9 dev) {
 				// the frame - falling through here with g_CSSelected = -1 was an
 				// out-of-bounds photos[-1] access (crash on Back).
 				g_CSSelected = -1;
+				CSReleaseFull(); // drop the full-size texture with the view
 				LogV("contact: back to grid");
 			} else if (g_CSSelected >= 0 && g_CSSelected < static_cast<int>(photos.size())) {
 				// filename label
@@ -2824,6 +2906,7 @@ static void RenderContactSheet(LPDIRECT3DDEVICE9 dev) {
 							if (it->second.tex != nullptr) it->second.tex->Release();
 							g_CSCache.erase(it);
 						}
+						if (g_CSFullPath == wp) CSReleaseFull();
 						DeleteFileW(wp.c_str());
 						LogV("contact: deleted photo");
 						g_CSSelected = -1;
@@ -2839,7 +2922,7 @@ static void RenderContactSheet(LPDIRECT3DDEVICE9 dev) {
 				if (g_CSSelected >= 0) {
 					int w = 0, h = 0;
 					bool pending = false;
-					IDirect3DTexture9* tex = CSLoad(dev, wp, w, h, pending);
+					IDirect3DTexture9* tex = CSLoad(dev, wp, w, h, pending, true);
 					ImGui::BeginChild("##isolate", ImVec2(0, 0), true, ImGuiWindowFlags_HorizontalScrollbar);
 					if (tex) {
 						ImGui::Image(reinterpret_cast<ImTextureID>(tex),
@@ -3051,10 +3134,18 @@ namespace {
 	std::vector<std::vector<unsigned char>> g_SketchUndo;
 	const size_t kSketchMaxUndo = 8;
 
+	// Undo depth is also capped by MEMORY: 8 snapshots of a 4096x4096 sheet is
+	// ~512 MB, enough to exhaust a 32-bit game. Keep the total near 64 MB
+	// (8 steps at the default 1000x1000, fewer on huge canvases, never < 1).
+	const size_t kSketchUndoBudget = 64u * 1024u * 1024u;
+
 	void SketchPushUndo() {
 		if (g_SketchPixels.empty()) return;
+		size_t depth = kSketchUndoBudget / g_SketchPixels.size();
+		if (depth < 1) depth = 1;
+		if (depth > kSketchMaxUndo) depth = kSketchMaxUndo;
+		while (g_SketchUndo.size() >= depth) g_SketchUndo.erase(g_SketchUndo.begin());
 		g_SketchUndo.push_back(g_SketchPixels);
-		if (g_SketchUndo.size() > kSketchMaxUndo) g_SketchUndo.erase(g_SketchUndo.begin());
 	}
 
 	void SketchUndo() {
@@ -3410,6 +3501,20 @@ void overlay::DispatchHotkey(int vk) {
 	static unsigned long long lastMs = 0;
 	const unsigned long long now = GetTickCount64();
 	if (vk == lastVk && (now - lastMs) < 120) return;
+	// The mode-switch key always works (it's how you leave button mode if keys
+	// are the fallback). Everything else is secondary in button mode and off
+	// entirely when button_nav_keys_fallback is false.
+	if (overlay::hotkeys.toggleButtonNav && vk == overlay::hotkeys.toggleButtonNav) {
+		lastVk = vk; lastMs = now;
+		overlay::buttonNav = !overlay::buttonNav;
+		// Persist immediately: any later ini write (e.g. a toggle from the Extra
+		// menu) triggers a reload, and without this the mode would snap back to
+		// whatever the file still said and the toolbar would vanish.
+		overlay::SetConfigBool("ui", "button_nav", overlay::buttonNav, false);
+		ShowToast(overlay::buttonNav ? "Button mode (on-screen toolbar)" : "Hotkey mode", 2.0f);
+		return;
+	}
+	if (overlay::buttonNav && !overlay::buttonNavKeysFallback) return;
 	lastVk = vk; lastMs = now;
 
 	const overlay::Hotkeys& hk = overlay::hotkeys;
@@ -3518,7 +3623,7 @@ void overlay::PollHotkeys() {
 		hk.toggleMenu, hk.reloadConfig, hk.toggleCounters,
 		hk.toggleInventory, hk.cycleCountersCorner, hk.cycleInventoryCorner, hk.toggleLock,
 		hk.resetPosition, hk.toggleNotes, hk.toggleSketch, hk.toggleCalculator, hk.toggleEnding,
-		hk.toggleContact, hk.clearLog, hk.dumpHeld, hk.markPosition, overlay::debugReportKey
+		hk.toggleContact, hk.clearLog, hk.dumpHeld, hk.markPosition, hk.toggleButtonNav, overlay::debugReportKey
 	};
 	for (int vk : keys) {
 		if (edge(vk)) {
@@ -3559,6 +3664,7 @@ namespace {
 			{ "clear_log",              "Clear log",           &overlay::hotkeys.clearLog },
 			{ "dump_held",              "Dump held item",      &overlay::hotkeys.dumpHeld },
 			{ "mark_position",          "Mark position",       &overlay::hotkeys.markPosition },
+			{ "toggle_button_nav",      "Keys <-> buttons",    &overlay::hotkeys.toggleButtonNav },
 		};
 		count = static_cast<int>(sizeof(t) / sizeof(t[0]));
 		return t;
@@ -3584,7 +3690,7 @@ namespace {
 		case VK_OEM_5: return "\\";       case VK_OEM_COMMA: return ",";
 		case VK_OEM_PERIOD: return ".";   case VK_OEM_1: return ";";
 		}
-		char b[8]; sprintf_s(b, sizeof(b), "0x%02X", vk); return b;
+		char b[16]; sprintf_s(b, sizeof(b), "0x%02X", vk); return b; // 16: never overflow, whatever vk holds
 	}
 
 	void SaveBindsFile() {
@@ -3603,7 +3709,9 @@ void overlay::LoadBindsFile() {
 	int n = 0; BindAction* t = BindTable(n);
 	for (int i = 0; i < n; ++i) {
 		long v = ini.GetLongValue("binds", t[i].key, -1);
-		if (v >= 0) *t[i].vk = static_cast<int>(v);
+		// Clamp to the real VK range: a hand-edited file with a wild value would
+		// otherwise overflow the small buffer in KeyDisplayName().
+		if (v >= 0 && v <= 255) *t[i].vk = static_cast<int>(v);
 	}
 	LogI("binds: loaded silta_binds.ini (overrides [hotkeys])");
 }
@@ -3618,9 +3726,22 @@ bool overlay::BindCaptureKey(int vk) {
 	if (vk == VK_ESCAPE) { g_BindCaptureIdx = -1; return true; } // cancel, don't bind Esc
 	int n = 0; BindAction* t = BindTable(n);
 	if (g_BindCaptureIdx < n) {
+		// If another action already uses this key, swap: it takes this action's
+		// old key. Two actions on one key silently shadow each other (only the
+		// first in the dispatch chain fires), which reads as "my bind is broken".
+		const int oldVk = *t[g_BindCaptureIdx].vk;
+		std::string swapped;
+		for (int j = 0; j < n; ++j) {
+			if (j != g_BindCaptureIdx && *t[j].vk == vk) {
+				*t[j].vk = oldVk;
+				swapped = std::string(t[j].label) + " moved to " + KeyDisplayName(oldVk);
+			}
+		}
 		*t[g_BindCaptureIdx].vk = vk;
 		SaveBindsFile();
-		overlay::ShowToast(std::string(t[g_BindCaptureIdx].label) + " -> " + KeyDisplayName(vk), 2.0f);
+		std::string msg = std::string(t[g_BindCaptureIdx].label) + " -> " + KeyDisplayName(vk);
+		if (!swapped.empty()) msg += "  (" + swapped + ")";
+		overlay::ShowToast(msg, swapped.empty() ? 2.0f : 3.5f);
 	}
 	g_BindCaptureIdx = -1;
 	return true; // swallow the captured key
@@ -3658,7 +3779,11 @@ void overlay::RenderBindWizard() {
 	}
 
 	// --- The button (shown while the wizard is closed) ---
-	const bool showButton = onMainMenu ? overlay::bindWizardButtonMenu : overlay::bindWizardButtonIngame;
+	// Button mode hides the wizard button in-game (the toolbar covers navigation
+	// there), but the MAIN MENU keeps it - it's the entry point for fixing binds.
+	const bool showButton = onMainMenu
+		? overlay::bindWizardButtonMenu
+		: (!overlay::buttonNav && overlay::bindWizardButtonIngame);
 	if (showButton && !g_BindWizardOpen) {
 		ImGui::SetNextWindowBgAlpha(0.0f);
 		ImGui::SetNextWindowPos(anchorPos, ImGuiCond_Always, anchorPivot);
@@ -3726,6 +3851,296 @@ void overlay::RenderBindWizard() {
 	ImGui::End();
 	ImGui::PopStyleVar(3);
 	ImGui::PopStyleColor(9);
+}
+
+// ================= Button navigation (hotkey-free mode) =================
+// An on-screen toolbar with one button per feature. When on, it is the primary
+// way to open things and hotkeys become secondary (or off, via keys_fallback);
+// the binding wizard and the hotkey tip bar are hidden since they're moot. The
+// toolbar only draws while the cursor is available (menu / pause / a SILTA
+// window open) - that's the only time it can be clicked anyway - and captures
+// the mouse only while hovered, so it never blocks the game's own menus.
+namespace { bool g_ButtonNavDrawn = false; }
+bool overlay::ButtonNavVisible() { return overlay::buttonNav && g_ButtonNavDrawn; }
+
+void overlay::RenderButtonNav() {
+	g_ButtonNavDrawn = false;
+	if (!overlay::buttonNav || !overlay::imGuiInitialized) return;
+	// Never on the main menu: that's the game's own screen (and where the bind
+	// wizard button lives) - the toolbar is for in-game use only.
+	if (overlay::inMenu) return;
+	const bool anyWindow = (overlay::notesEnabled && overlay::notesShown) || (overlay::sketchEnabled && overlay::sketchShown) ||
+		(overlay::calcEnabled && overlay::calcShown) || (overlay::endingEnabled && overlay::endingShown) ||
+		(overlay::contactEnabled && overlay::contactShown);
+	if (!CursorIsVisible() && !anyWindow) return;
+	g_ButtonNavDrawn = true;
+
+	const float cw = static_cast<float>(Base::Data::HACK_clientRect.right - Base::Data::HACK_clientRect.left);
+	// Fade to near-invisible while the mouse isn't on it, so it doesn't sit on
+	// top of the game; full opacity as soon as it's hovered.
+	static bool navHovered = false;
+	float navAlpha = navHovered ? 1.0f : overlay::buttonNavIdleAlpha;
+	if (navAlpha < 0.02f) navAlpha = 0.02f; // keep a sliver so it can still be found
+	if (navAlpha > 1.0f) navAlpha = 1.0f;
+	ImGui::PushStyleVar(ImGuiStyleVar_Alpha, navAlpha);
+	ImGui::SetNextWindowBgAlpha(0.0f);
+	ImGui::SetNextWindowPos(ImVec2(cw * 0.5f, 10.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+	if (ImGui::Begin("##siltanav", nullptr,
+		ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
+		ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground)) {
+		// Same INFRA-amber pill look as the bind button.
+		ImGui::PushStyleColor(ImGuiCol_Button,        IM_COL32(28, 24, 18, 230));
+		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(70, 54, 26, 245));
+		ImGui::PushStyleColor(ImGuiCol_ButtonActive,  IM_COL32(120, 88, 34, 255));
+		ImGui::PushStyleColor(ImGuiCol_Text,          IM_COL32(240, 176, 74, 255));
+		ImGui::PushStyleColor(ImGuiCol_Border,        IM_COL32(240, 176, 74, 150));
+		ImGui::PushStyleColor(ImGuiCol_PopupBg,       IM_COL32(20, 18, 14, 245));
+		ImGui::PushStyleColor(ImGuiCol_HeaderHovered, IM_COL32(70, 54, 26, 245));
+		ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+		ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 6.0f));
+		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 6.0f));
+		// A highlighted (active) variant for features that are currently open.
+		auto tb = [](const char* label, bool active) -> bool {
+			if (active) ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(120, 88, 34, 240));
+			const bool hit = ImGui::Button(label);
+			if (active) ImGui::PopStyleColor();
+			return hit;
+		};
+		if (tb("Counters",  overlay::countersEnabled))  overlay::countersEnabled  = !overlay::countersEnabled;
+		ImGui::SameLine();
+		if (tb("Batteries", overlay::inventoryEnabled)) overlay::inventoryEnabled = !overlay::inventoryEnabled;
+		ImGui::SameLine();
+		if (tb("Study",     overlay::endingShown))      overlay::endingShown      = !overlay::endingShown;
+		ImGui::SameLine();
+		if (tb("Contact",   overlay::contactShown))     overlay::contactShown     = !overlay::contactShown;
+		ImGui::SameLine();
+		if (tb("Notes",     overlay::notesShown))       overlay::notesShown       = !overlay::notesShown;
+		ImGui::SameLine();
+		if (tb("Sketch",    overlay::sketchShown))      overlay::sketchShown      = !overlay::sketchShown;
+		ImGui::SameLine();
+		if (tb("Calc",      overlay::calcShown))        overlay::calcShown        = !overlay::calcShown;
+		ImGui::SameLine();
+		// ----- Extra: cascade with the utility actions + live silta.ini toggles -----
+		if (ImGui::Button("Extra")) ImGui::OpenPopup("##siltanavextra");
+		if (ImGui::BeginPopup("##siltanavextra")) {
+			// Keep the menu open when a setting is clicked, so several can be
+			// changed in one visit instead of reopening it every time.
+			ImGui::PushItemFlag(ImGuiItemFlags_SelectableDontClosePopup, true);
+			// Options that write the ini and reload, so the change sticks between
+			// sessions instead of being lost on restart.
+			auto cfg = [](const char* label, const char* sec, const char* key, bool cur) {
+				if (ImGui::MenuItem(label, nullptr, cur)) overlay::SetConfigBool(sec, key, !cur);
+			};
+			// Radio-style: pick one of several text values for a key.
+			auto pick = [](const char* label, const char* sec, const char* key, const char* val, bool cur) {
+				if (ImGui::MenuItem(label, nullptr, cur)) overlay::SetConfigValue(sec, key, val);
+			};
+			namespace fc = mod::functional_camera;
+
+			if (ImGui::BeginMenu("Display")) {
+				ImGui::TextDisabled("HEALTH BAR");
+				cfg("Show bar (Mark silhouette)", "health", "show_bar", overlay::showHealthBar);
+				cfg("HP number", "health", "show_hp", overlay::healthShowHp);
+				cfg("No background", "health", "no_background", overlay::healthNoBg);
+				ImGui::Separator();
+				ImGui::TextDisabled("FLASHLIGHT GAUGE");
+				cfg("Show gauge", "inventory", "flashlight_gauge", overlay::flashGauge);
+				if (ImGui::BeginMenu("Skin")) {
+					pick("Instrument panel", "inventory", "flashlight_gauge_skin", "default", overlay::flashGaugeSkin == 0);
+					pick("Subtle",           "inventory", "flashlight_gauge_skin", "subtle",  overlay::flashGaugeSkin == 1);
+					pick("Custom colors",    "inventory", "flashlight_gauge_skin", "custom",  overlay::flashGaugeSkin == 2);
+					ImGui::EndMenu();
+				}
+				cfg("Numbers on gauge", "inventory", "flashlight_gauge_numbers", overlay::flashGaugeNumbers);
+				cfg("Timer on subtle skin", "inventory", "flashlight_subtle_timer", overlay::flashSubtleTimer);
+				cfg("Battery icons", "inventory", "battery_icons", overlay::invBatteryIcons);
+				ImGui::Separator();
+				ImGui::TextDisabled("COUNTERS");
+				cfg("Total line", "counters", "show_total", overlay::showTotal);
+				cfg("Canon labels", "counters", "canon_labels", overlay::canonLabels);
+				cfg("Progress popup", "counters", "show_progress", overlay::showProgress);
+				if (ImGui::BeginMenu("Corner")) {
+					pick("Top left",     "overlay", "counters_corner", "top-left",     overlay::countersCorner == overlay::Corner::TopLeft);
+					pick("Top right",    "overlay", "counters_corner", "top-right",    overlay::countersCorner == overlay::Corner::TopRight);
+					pick("Bottom left",  "overlay", "counters_corner", "bottom-left",  overlay::countersCorner == overlay::Corner::BottomLeft);
+					pick("Bottom right", "overlay", "counters_corner", "bottom-right", overlay::countersCorner == overlay::Corner::BottomRight);
+					ImGui::EndMenu();
+				}
+				ImGui::Separator();
+				ImGui::TextDisabled("FADE / OPACITY");
+				// The overlay 'rests' nearly transparent and wakes for a few seconds
+				// whenever a tally changes or the mouse is over it.
+				cfg("Counters fade when idle", "overlay", "focus_fade_counters", overlay::countersFocusFade);
+				cfg("Batteries fade when idle", "overlay", "focus_fade_inventory", overlay::invFocusFade);
+				if (ImGui::BeginMenu("Idle transparency")) {
+					pick("Ghost (95%)", "overlay", "focus_transparency", "95", overlay::focusTransparency == 95);
+					pick("Faint (90%)", "overlay", "focus_transparency", "90", overlay::focusTransparency == 90);
+					pick("Dim (70%)",   "overlay", "focus_transparency", "70", overlay::focusTransparency == 70);
+					pick("Slight (40%)","overlay", "focus_transparency", "40", overlay::focusTransparency == 40);
+					ImGui::EndMenu();
+				}
+				if (ImGui::BeginMenu("Wake duration")) {
+					pick("1.5 s", "overlay", "focus_seconds", "1.5", overlay::focusSeconds < 2.0f);
+					pick("2.5 s", "overlay", "focus_seconds", "2.5", overlay::focusSeconds >= 2.0f && overlay::focusSeconds < 4.0f);
+					pick("5 s",   "overlay", "focus_seconds", "5",   overlay::focusSeconds >= 4.0f);
+					ImGui::EndMenu();
+				}
+				if (ImGui::BeginMenu("Window background")) {
+					pick("Clear",       "overlay", "background_alpha", "0",    overlay::backgroundAlpha < 0.05f);
+					pick("Light (0.3)", "overlay", "background_alpha", "0.3",  overlay::backgroundAlpha >= 0.05f && overlay::backgroundAlpha < 0.45f);
+					pick("Solid (0.7)", "overlay", "background_alpha", "0.7",  overlay::backgroundAlpha >= 0.45f);
+					ImGui::EndMenu();
+				}
+				ImGui::Separator();
+				ImGui::TextDisabled("GENERAL");
+				cfg("Hotkey tips", "overlay", "hotkey_tips", overlay::hintsEnabled);
+				cfg("Tips fade out", "overlay", "tip_fade", overlay::tipFade);
+				cfg("Snap overlays to corners", "overlay", "auto_align", overlay::autoAlignCorners);
+				cfg("Remember window layout", "overlay", "save_layout", overlay::saveLayout);
+				cfg("Menu watermark", "watermark", "enabled", overlay::watermark);
+				if (ImGui::BeginMenu("Font size")) {
+					pick("Auto",  "overlay", "font_size", "0",  overlay::fontSize == 0);
+					pick("Small", "overlay", "font_size", "14", overlay::fontSize == 14);
+					pick("Medium","overlay", "font_size", "18", overlay::fontSize == 18);
+					pick("Large", "overlay", "font_size", "22", overlay::fontSize == 22);
+					ImGui::EndMenu();
+				}
+				if (ImGui::BeginMenu("Theme")) {
+					pick("Native (HUD style)", "overlay", "theme", "native", overlay::theme != overlay::Theme::Debug);
+					pick("Debug (plain ImGui)", "overlay", "theme", "debug",  overlay::theme == overlay::Theme::Debug);
+					ImGui::EndMenu();
+				}
+				ImGui::EndMenu();
+			}
+
+			if (ImGui::BeginMenu("Camera")) {
+				if (ImGui::BeginMenu("Resolution")) {
+					const int w = fc::outputWidth, h = fc::outputHeight;
+					if (ImGui::MenuItem("640 x 480  (lore 480p)", nullptr, w == 640 && h == 480)) {
+						overlay::SetConfigValue("camera", "photo_width", "640");
+						overlay::SetConfigValue("camera", "photo_height", "480");
+					}
+					if (ImGui::MenuItem("1280 x 720", nullptr, w == 1280 && h == 720)) {
+						overlay::SetConfigValue("camera", "photo_width", "1280");
+						overlay::SetConfigValue("camera", "photo_height", "720");
+					}
+					if (ImGui::MenuItem("1920 x 1080", nullptr, w == 1920 && h == 1080)) {
+						overlay::SetConfigValue("camera", "photo_width", "1920");
+						overlay::SetConfigValue("camera", "photo_height", "1080");
+					}
+					if (ImGui::MenuItem("Native (full res)", nullptr, w == 0)) {
+						overlay::SetConfigValue("camera", "photo_width", "0");
+						overlay::SetConfigValue("camera", "photo_height", "0");
+					}
+					ImGui::EndMenu();
+				}
+				if (ImGui::BeginMenu("Aspect")) {
+					pick("Crop (real camera)", "camera", "aspect", "crop",    fc::aspectCrop);
+					pick("Stretch",            "camera", "aspect", "stretch", !fc::aspectCrop);
+					ImGui::EndMenu();
+				}
+				if (ImGui::BeginMenu("File format")) {
+					pick("JPEG", "camera", "format", "jpg", !fc::savePng);
+					pick("PNG",  "camera", "format", "png", fc::savePng);
+					ImGui::EndMenu();
+				}
+				ImGui::Separator();
+				ImGui::TextDisabled("CAPTION");
+				cfg("Burn-in caption", "camera", "burn_in", fc::burnIn);
+				if (ImGui::BeginMenu("Caption style")) {
+					pick("Band (classic)", "camera", "burn_in_style", "band",    fc::burnStyle == 0);
+					pick("Plain (no strip)", "camera", "burn_in_style", "plain",   fc::burnStyle == 1);
+					pick("Minimal (one line)", "camera", "burn_in_style", "minimal", fc::burnStyle == 2);
+					ImGui::EndMenu();
+				}
+				cfg("Caption at top", "camera", "burn_in_top", fc::burnTop);
+				ImGui::Separator();
+				ImGui::TextDisabled("RADIATION");
+				cfg("Grain on photos", "camera", "photo_radiation_noise", overlay::photoRadiationNoise);
+				if (ImGui::BeginMenu("Grain color")) {
+					pick("Sensor confetti (RGB)", "camera", "radiation_noise_color", "rgb",   fc::radNoiseColor == 1);
+					pick("Black / white",         "camera", "radiation_noise_color", "bw",    fc::radNoiseColor == 0);
+					pick("White only",            "camera", "radiation_noise_color", "white", fc::radNoiseColor == 2);
+					ImGui::EndMenu();
+				}
+				if (ImGui::BeginMenu("Grain pattern")) {
+					pick("Clusters", "camera", "radiation_noise_pattern", "clusters", fc::radNoisePattern == 1);
+					pick("Speckle",  "camera", "radiation_noise_pattern", "speckle",  fc::radNoisePattern == 0);
+					pick("Streaks",  "camera", "radiation_noise_pattern", "streaks",  fc::radNoisePattern == 2);
+					ImGui::EndMenu();
+				}
+				cfg("Grain over caption", "camera", "radiation_noise_over_caption", fc::radNoiseOverCaption);
+				cfg("Corrupt EXIF in radiation", "camera", "radiation_exif_corruption", fc::radExifCorrupt);
+				ImGui::Separator();
+				ImGui::TextDisabled("FILES");
+				cfg("EXIF metadata", "camera", "exif", fc::writeExif);
+				cfg("Per-site subfolders", "camera", "subfolders", fc::subfolders);
+				cfg("Survey log", "camera", "survey_log", fc::surveyLog);
+				cfg("Save toast", "camera", "save_toast", fc::saveToast);
+				ImGui::EndMenu();
+			}
+
+			if (ImGui::BeginMenu("Binoculars")) {
+				cfg("Enabled", "binocular", "enabled", overlay::binoEnabled);
+				cfg("Toggle (vs hold)", "binocular", "toggle", overlay::binoToggle);
+				cfg("Hide with phone out", "binocular", "hide_on_phone", overlay::binoHidePhone);
+				cfg("Hide with flashlight", "binocular", "hide_on_flashlight", overlay::binoHideFlash);
+				cfg("Zoom sound", "binocular", "sound", overlay::binoSound);
+				ImGui::Separator();
+				ImGui::TextDisabled("SCOPE SHAPE");
+				if (ImGui::BeginMenu("Vignette softness")) {
+					pick("Hard (8)",     "binocular", "softness", "8",  overlay::binoSoftness == 8);
+					pick("Default (24)", "binocular", "softness", "24", overlay::binoSoftness == 24);
+					pick("Soft (48)",    "binocular", "softness", "48", overlay::binoSoftness == 48);
+					ImGui::EndMenu();
+				}
+				if (ImGui::BeginMenu("Opacity")) {
+					pick("Solid (255)", "binocular", "opacity", "255", overlay::binoOpacity == 255);
+					pick("Dark (200)",  "binocular", "opacity", "200", overlay::binoOpacity == 200);
+					pick("Light (140)", "binocular", "opacity", "140", overlay::binoOpacity == 140);
+					ImGui::EndMenu();
+				}
+				ImGui::EndMenu();
+			}
+			ImGui::Separator();
+
+			ImGui::TextDisabled("SPEEDRUN");
+			cfg("Timer", "speedrun", "show_timer", overlay::srShowTimer);
+			cfg("Speed readout", "speedrun", "show_velocity", overlay::srShowVelocity);
+			cfg("Position readout", "speedrun", "show_position", overlay::srShowPos);
+			cfg("Death toast", "speedrun", "death_toast", overlay::srDeathToast);
+			cfg("Count deaths", "speedrun", "count_deaths", overlay::srCountDeaths);
+			cfg("Verbose log (debug)", "log", "verbose", g_LogVerbose);
+			ImGui::Separator();
+			ImGui::TextDisabled("OVERLAYS");
+			if (ImGui::MenuItem("Edit mode (drag overlays)", nullptr, !overlay::locked)) {
+				overlay::locked = !overlay::locked;
+				ShowToast(overlay::locked ? "Edit mode OFF (overlays locked)" : "Edit mode ON (drag overlays)", 2.0f);
+			}
+			if (ImGui::MenuItem("Reset positions")) overlay::forceReposition = true;
+			if (ImGui::MenuItem("Reload silta.ini")) overlay::reloadRequested = true;
+			if (ImGui::MenuItem("Hide all overlays", nullptr, !overlay::shown)) overlay::shown = !overlay::shown;
+			ImGui::Separator();
+			// These end the visit, so let them close the popup as usual.
+			ImGui::PopItemFlag();
+			if (ImGui::MenuItem("Keys mode (hotkeys)")) {
+				overlay::buttonNav = false;
+				overlay::SetConfigBool("ui", "button_nav", false, false); // persist the switch
+				ShowToast("Hotkey mode", 2.0f);
+			}
+			if (ImGui::MenuItem("Close menu")) ImGui::CloseCurrentPopup();
+			ImGui::EndPopup();
+		}
+		navHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows |
+			ImGuiHoveredFlags_AllowWhenBlockedByPopup) || ImGui::IsPopupOpen("##siltanavextra");
+		ImGui::PopStyleVar(4);
+		ImGui::PopStyleColor(7);
+	} else {
+		navHovered = false;
+	}
+	ImGui::End();
+	ImGui::PopStyleVar(); // alpha
 }
 
 void overlay::WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
@@ -3883,7 +4298,19 @@ void overlay::BinocularTick(LPDIRECT3DDEVICE9 /*pDevice*/) {
 		if (pl != nullptr && ReadPlayerHealth(pl, overlay::binoCamOffset, camOut) && camOut != 0) suppressed = true;
 	}
 
-	const bool keyDown = (GetAsyncKeyState(overlay::binoKey) & 0x8000) != 0;
+	// GetAsyncKeyState is global: without this gate a middle-click in another app
+	// (game alt-tabbed) toggled the scope in the game.
+	bool gameFocused = true;
+	{
+		HWND fg = GetForegroundWindow();
+		if (fg != Base::Data::hWindow) {
+			DWORD fgPid = 0;
+			GetWindowThreadProcessId(fg, &fgPid);
+			gameFocused = (fgPid == GetCurrentProcessId());
+		}
+	}
+	const bool keyDown = gameFocused && overlay::binoKey > 0 && overlay::binoKey < 256 &&
+		(GetAsyncKeyState(overlay::binoKey) & 0x8000) != 0;
 
 	// FOV gate: read the live m_iFOV and let the game's real zoom state drive the
 	// scope. Narrow FOV = zoomed = scope on; wide = off. Tracks reality and is
@@ -4230,10 +4657,10 @@ void overlay::Render(const HWND hWnd, const LPDIRECT3DDEVICE9 pDevice) {
 				"[Window][Debug##Default]\nPos=60,60\nSize=400,400\nCollapsed=0\n\n"
 				"[Window][Counters]\nPos=1730,920\nSize=143,114\nCollapsed=0\n\n"
 				"[Window][Inventory]\nPos=1730,857\nSize=121,54\nCollapsed=0\n\n"
-				"[Window][##progress]\nPos=440,10\nSize=384,72\nCollapsed=0\n\n"
+				"[Window][##progress]\nPos=440,60\nSize=384,72\nCollapsed=0\n\n"
 				"[Window][Hotkeys]\nPos=840,10\nSize=235,222\nCollapsed=0\n\n"
 				"[Window][N.C.G. Field Calculator]\nPos=1600,380\nSize=300,430\nCollapsed=0\n\n"
-				"[Window][N.C.G. Study Outlook]\nPos=1080,10\nSize=330,250\nCollapsed=0\n\n"
+				"[Window][N.C.G. Study Outlook]\nPos=1173,50\nSize=330,250\nCollapsed=0\n\n"
 				"[Window][Notes]\nPos=80,730\nSize=380,280\nCollapsed=0\n\n"
 				"[Window][NCG Sketchbook]\nPos=470,250\nSize=700,760\nCollapsed=0\n\n"
 				"[Window][N.C.G. Contact Sheet]\nPos=90,240\nSize=990,658\nCollapsed=0\n\n"
@@ -4248,18 +4675,31 @@ void overlay::Render(const HWND hWnd, const LPDIRECT3DDEVICE9 pDevice) {
 		overlay::imGuiInitialized = true;
 	}
 
-	if (g_font == nullptr) {
+	// Font: built on first use and REBUILT whenever the wanted size changes - the
+	// Extra menu's Font size / an F6 reload of font_size, or a resolution change
+	// with auto-size. (It used to be built once, so Font size did nothing until a
+	// restart.) This must run before NewFrame: invalidating the DX9 device objects
+	// makes NewFrame recreate the font atlas texture from the new atlas.
+	{
+		static int s_builtFontSize = -1;
 		RECT rect;
 		if (GetClientRect(Base::Data::hWindow, &rect)) {
-			Base::Data::HACK_clientRect = rect;
-
-			int fontSize = DetermineFontSize(rect);
-
-			// Latin + the check mark (U+2713) so the "complete = check" style renders.
-			static const ImWchar ranges[] = { 0x0020, 0x00FF, 0x2713, 0x2713, 0 };
-
-			g_font =  ImGui::GetIO().Fonts->AddFontFromMemoryCompressedTTF((const void*)DejaVuSansMono_compressed_data,
-				DejaVuSansMono_compressed_size, static_cast<float>(fontSize), nullptr, ranges);
+			if (g_font == nullptr) Base::Data::HACK_clientRect = rect;
+			int want = DetermineFontSize(rect);
+			if (want < 6) want = 6;
+			if (want > 72) want = 72;
+			if (g_font == nullptr || want != s_builtFontSize) {
+				// Latin + the check mark (U+2713) so the "complete = check" style renders.
+				static const ImWchar ranges[] = { 0x0020, 0x00FF, 0x2713, 0x2713, 0 };
+				ImGuiIO& fio = ImGui::GetIO();
+				if (g_font != nullptr) {
+					ImGui_ImplDX9_InvalidateDeviceObjects();
+					fio.Fonts->Clear();
+				}
+				g_font = fio.Fonts->AddFontFromMemoryCompressedTTF((const void*)DejaVuSansMono_compressed_data,
+					DejaVuSansMono_compressed_size, static_cast<float>(want), nullptr, ranges);
+				s_builtFontSize = want;
+			}
 		}
 	}
 
@@ -4317,6 +4757,7 @@ void overlay::Render(const HWND hWnd, const LPDIRECT3DDEVICE9 pDevice) {
 	if (overlay::inMenu) {
 		RenderWatermark();
 		overlay::RenderBindWizard();
+		overlay::RenderButtonNav();
 		ImGui::PopFont();
 		ImGui::EndFrame();
 		ImGui::Render();
@@ -4328,6 +4769,10 @@ void overlay::Render(const HWND hWnd, const LPDIRECT3DDEVICE9 pDevice) {
 	// hidden - so bail to the frame end afterwards when the HUD shouldn't draw.
 	overlay::RenderBinocular(pDevice);
 	if (!overlay::shown) {
+		// Hidden HUD: keep the toolbar (so "Hide all overlays" can be undone from
+		// where it was clicked) and toasts (mode-switch feedback).
+		RenderToast();
+		RenderButtonNav();
 		ImGui::PopFont();
 		ImGui::EndFrame();
 		ImGui::Render();
@@ -4386,6 +4831,7 @@ void overlay::Render(const HWND hWnd, const LPDIRECT3DDEVICE9 pDevice) {
 	RenderHealthBar(pDevice);
 	RenderToast();
 	RenderBindWizard();
+	RenderButtonNav();
 
 	// The reposition request applied to this frame's windows; consume it.
 	overlay::forceReposition = false;

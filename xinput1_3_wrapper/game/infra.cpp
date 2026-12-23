@@ -47,6 +47,13 @@ void LogRaw(const std::string& msg) {
 	g_LogWriter << msg << "\n";
 	g_LogWriter.flush();
 }
+// Same, taking a plain C string: callable from a function that contains __try
+// (which may not create std::string temporaries - MSVC C2712).
+void LogRawC(const char* msg) {
+	std::lock_guard<std::mutex> lk(g_LogMx);
+	g_LogWriter << (msg ? msg : "") << "\n";
+	g_LogWriter.flush();
+}
 
 void ClearSiltaLog() {
 	std::lock_guard<std::mutex> lk(g_LogMx);
@@ -72,8 +79,7 @@ static LONG WINAPI SiltaCrashFilter(EXCEPTION_POINTERS* ep) {
 		GetModuleFileNameA(mod, modName, sizeof(modName));
 	}
 	sprintf_s(buf, sizeof(buf), "CRASH exception 0x%08X at %p (module: %s)", code, addr, modName);
-	LogE(buf);
-	g_LogWriter.flush();
+	LogE(buf); // LogE flushes under the log lock
 	return EXCEPTION_CONTINUE_SEARCH; // let the game's own handler run too
 }
 
@@ -512,15 +518,17 @@ static int ParseKeyValue(const std::string& in, int fallback) {
 	// the number-0 key).
 	if (u == "0" || u == "NONE" || u == "OFF") return 0;
 
-	// hex / decimal
+	// hex / decimal. Clamped to the real VK range (1..255) so a typo like
+	// 0xFFFFFF can't travel into the key-name formatting as a huge number.
 	if (u.size() > 2 && u[0] == '0' && u[1] == 'X') {
-		return static_cast<int>(strtoul(u.c_str() + 2, nullptr, 16));
+		const unsigned long h = strtoul(u.c_str() + 2, nullptr, 16);
+		return (h <= 255) ? static_cast<int>(h) : fallback;
 	}
 	bool digits = !u.empty();
 	for (char c : u) if (!isdigit(static_cast<unsigned char>(c))) { digits = false; break; }
 	// A single digit means the keyboard key '0'..'9' (VK 0x30..0x39) - decimal
 	// virtual-key codes 0..9 are not bindable keys anyway.
-	if (digits && u.size() > 1) return atoi(u.c_str());
+	if (digits && u.size() > 1) { const int d = atoi(u.c_str()); return (d >= 0 && d <= 255) ? d : fallback; }
 
 	// F1..F24
 	if (u.size() >= 2 && u[0] == 'F') {
@@ -627,7 +635,7 @@ static void* ResolveEngineClient() {
 	tried = true;
 
 	if (g_EngineFactory == nullptr) {
-		g_LogWriter << "tweaks: no engine factory captured" << std::endl;
+		LogI("tweaks: no engine factory captured");
 		return nullptr;
 	}
 
@@ -642,13 +650,13 @@ static void* ResolveEngineClient() {
 		int ret = 0;
 		void* p = g_EngineFactory(v.c_str(), &ret);
 		if (p != nullptr) {
-			g_LogWriter << "tweaks: resolved engine interface " << v << std::endl;
+			LogI("tweaks: resolved engine interface " + v);
 			cached = p;
 			return cached;
 		}
 	}
 
-	g_LogWriter << "tweaks: could not resolve IVEngineClient" << std::endl;
+	LogI("tweaks: could not resolve IVEngineClient");
 	return nullptr;
 }
 
@@ -711,9 +719,8 @@ static void DrainTweakKeyCommands() {
 	}
 	for (const std::string& cmd : pending) {
 		EngineClientCmd(ec, g_TweakClientCmdIndex, cmd.c_str());
-		g_LogWriter << "tweaks: key-bind ran '" << cmd << "'" << std::endl;
+		LogI("tweaks: key-bind ran '" + cmd + "'");
 	}
-	g_LogWriter.flush();
 }
 
 // Run all configured console commands. Called on each map load so cvars that the
@@ -721,11 +728,9 @@ static void DrainTweakKeyCommands() {
 // Write the calculator's live custom-skin colors (and skin=custom) back into
 // silta.ini, preserving the rest of the file. Called from the Style tab.
 static std::string HexOfColor(const ImVec4& c) {
-	char b[8];
-	sprintf_s(b, sizeof(b), "%02X%02X%02X",
-		static_cast<int>(c.x * 255.0f + 0.5f),
-		static_cast<int>(c.y * 255.0f + 0.5f),
-		static_cast<int>(c.z * 255.0f + 0.5f));
+	auto C = [](float v) { int i = static_cast<int>(v * 255.0f + 0.5f); return i < 0 ? 0 : (i > 255 ? 255 : i); };
+	char b[16];
+	sprintf_s(b, sizeof(b), "%02X%02X%02X", C(c.x), C(c.y), C(c.z));
 	return b;
 }
 // Append the keyboard reference + SILTA banner footer to silta.ini, but only if
@@ -824,6 +829,42 @@ void overlay::SaveCalcCustomColors() {
 	LogI("calculator: custom skin saved to silta.ini");
 }
 
+// Flip a boolean in silta.ini and reload, so a toggle made from the on-screen
+// menus persists between sessions instead of being lost on restart.
+void overlay::SetConfigBool(const char* section, const char* key, bool value, bool reload) {
+	if (section == nullptr || key == nullptr) return;
+	CSimpleIniA ini;
+	if (ini.LoadFile("silta.ini") != SI_OK) {
+		LogE("config: could not open silta.ini to save a setting");
+		return;
+	}
+	ini.SetBoolValue(section, key, value);
+	ini.SaveFile("silta.ini");
+	EnsureIniFooter();
+	char m[128];
+	sprintf_s(m, sizeof(m), "config: [%s] %s = %s (saved)", section, key, value ? "true" : "false");
+	LogI(m);
+	if (reload) overlay::reloadRequested = true; // applies it immediately
+}
+
+// Same, for text/number settings (CSimpleIni stores everything as text, so this
+// covers strings, ints and floats alike).
+void overlay::SetConfigValue(const char* section, const char* key, const char* value) {
+	if (section == nullptr || key == nullptr || value == nullptr) return;
+	CSimpleIniA ini;
+	if (ini.LoadFile("silta.ini") != SI_OK) {
+		LogE("config: could not open silta.ini to save a setting");
+		return;
+	}
+	ini.SetValue(section, key, value);
+	ini.SaveFile("silta.ini");
+	EnsureIniFooter();
+	char m[160];
+	sprintf_s(m, sizeof(m), "config: [%s] %s = %s (saved)", section, key, value);
+	LogI(m);
+	overlay::reloadRequested = true;
+}
+
 static void apply_tweaks() {
 	if (!g_TweaksEnabled || g_TweakCommands.empty()) {
 		return;
@@ -834,9 +875,8 @@ static void apply_tweaks() {
 	}
 	for (const std::string& cmd : g_TweakCommands) {
 		EngineClientCmd(ec, g_TweakClientCmdIndex, cmd.c_str());
-		g_LogWriter << "tweaks: ran '" << cmd << "'" << std::endl;
+		LogI("tweaks: ran '" + cmd + "'");
 	}
-	g_LogWriter.flush();
 }
 
 static void load_config() {
@@ -1453,6 +1493,25 @@ static void load_config() {
 			"; When the start map loads fresh, reset the session timer / deaths / pickups\n"
 			"; so a full run measures only that run.");
 
+		config.SetBoolValue("ui", "button_nav", false,
+			"; ===== Button navigation (hotkey-free mode) =====\n"
+			"; ON: an on-screen toolbar (top-center) with a button per feature - Counters,\n"
+			"; Batteries, Study, Contact, Notes, Sketch, Calc, Edit, Reload, Hide all - is\n"
+			"; the primary way to open things, so hotkeys become optional. It shows while\n"
+			"; the cursor is up (main menu / pause / a SILTA window open), captures the\n"
+			"; mouse only while hovered, and hides the bind wizard + hotkey tip bar.\n"
+			"; Switch on the fly with the toggle_button_nav hotkey (default End) or the\n"
+			"; toolbar's 'Keys mode' button. OFF = conventional hotkeys.");
+		config.SetDoubleValue("ui", "button_nav_idle_alpha", 0.35,
+			"; How visible the toolbar is while the mouse ISN'T on it: 1 = solid,\n"
+			"; 0.35 = faded (default), 0.05 = nearly invisible. It always goes fully\n"
+			"; opaque when you hover it.");
+		config.SetBoolValue("ui", "button_nav_keys_fallback", true,
+			"; In button mode, keep hotkeys working as a secondary path (true) or turn\n"
+			"; them off entirely so only the buttons act (false). The toggle_button_nav\n"
+			"; key always works either way.");
+		config.SetValue("hotkeys", "toggle_button_nav", "End",
+			"; Switch between conventional hotkeys and the on-screen button toolbar.");
 		config.SetValue("hotkeys", "toggle_menu", "Insert",
 			"; ===== Hotkeys =====\n"
 			"; Show / hide ALL overlays. This is the main key and IS rebindable (it used\n"
@@ -1544,6 +1603,10 @@ static void load_config() {
 		EnsureIniFooter();
 	}
 
+	// Read first: the rest of the parse logs verbose diagnostics (e.g. the resolved
+	// hotkeys), which were skipped on the first load when this was read last.
+	g_LogVerbose = config.GetBoolValue("log", "verbose", false);
+
 	// ----- Features -----
 	g_SuccessCountersEnabled = config.GetBoolValue("features", "success_counters", true);
 	g_FunctionalCameraEnabled = config.GetBoolValue("features", "functional_camera", true);
@@ -1574,6 +1637,9 @@ static void load_config() {
 		config.GetLongValue("camera", "output_width", 640)));
 	mod::functional_camera::outputHeight = static_cast<int>(config.GetLongValue("camera", "photo_height",
 		config.KeyExists("camera", "photo_width") || !config.KeyExists("camera", "output_width") ? 480 : 0));
+	// 32-bit game: an 8K+ photo buffer can fail to allocate mid-capture. Clamp.
+	if (mod::functional_camera::outputWidth > 8192) mod::functional_camera::outputWidth = 8192;
+	if (mod::functional_camera::outputHeight > 8192) mod::functional_camera::outputHeight = 8192;
 	mod::functional_camera::aspectCrop = (ToLower(config.GetValue("camera", "aspect", "crop")) != "stretch");
 	mod::functional_camera::backbufferCapture = config.GetBoolValue("experimental", "backbuffer_capture", false);
 	mod::functional_camera::exifMake = config.GetValue("camera", "exif_make", "IMAGE-IN");
@@ -1621,6 +1687,10 @@ static void load_config() {
 	// ----- Hotkeys -----
 	overlay::hotkeys.toggleMenu = ParseKeyValue(config.GetValue("hotkeys", "toggle_menu", "Insert"), overlay::hotkeys.toggleMenu);
 	overlay::hotkeys.markPosition = ParseKeyValue(config.GetValue("hotkeys", "mark_position", ""), overlay::hotkeys.markPosition);
+	overlay::hotkeys.toggleButtonNav = ParseKeyValue(config.GetValue("hotkeys", "toggle_button_nav", "End"), overlay::hotkeys.toggleButtonNav);
+	overlay::buttonNav = config.GetBoolValue("ui", "button_nav", false);
+	overlay::buttonNavKeysFallback = config.GetBoolValue("ui", "button_nav_keys_fallback", true);
+	overlay::buttonNavIdleAlpha = static_cast<float>(config.GetDoubleValue("ui", "button_nav_idle_alpha", 0.35));
 	overlay::bindWizardButtonMenu = config.GetBoolValue("hotkeys", "bind_wizard_button_menu", true);
 	overlay::bindWizardButtonIngame = config.GetBoolValue("hotkeys", "bind_wizard_button_ingame", false);
 	overlay::bindWizardButtonX = static_cast<float>(config.GetDoubleValue("hotkeys", "bind_wizard_button_x", -1.0));
@@ -1639,6 +1709,9 @@ static void load_config() {
 	overlay::hotkeys.toggleEnding = ParseKeyValue(config.GetValue("hotkeys", "toggle_ending", ""), overlay::hotkeys.toggleEnding);
 	overlay::hotkeys.toggleContact = ParseKeyValue(config.GetValue("hotkeys", "toggle_contact", ""), overlay::hotkeys.toggleContact);
 	overlay::hotkeys.dumpHeld = ParseKeyValue(config.GetValue("hotkeys", "dump_held", ""), overlay::hotkeys.dumpHeld);
+	overlay::LoadBindsFile(); // press-to-capture binds override [hotkeys]
+	// Checked after silta_binds.ini is applied, so collisions made in the wizard
+	// (the main way to bind now) are caught too.
 	{
 		// Duplicate-bind check: two actions on one key silently shadow each other
 		// (only the first in the dispatch chain fires), which reads as "my hotkey
@@ -1653,6 +1726,7 @@ static void load_config() {
 			{ "toggle_calculator", overlay::hotkeys.toggleCalculator }, { "toggle_ending", overlay::hotkeys.toggleEnding },
 			{ "toggle_contact", overlay::hotkeys.toggleContact }, { "clear_log", overlay::hotkeys.clearLog },
 			{ "dump_held", overlay::hotkeys.dumpHeld }, { "mark_position", overlay::hotkeys.markPosition },
+			{ "toggle_button_nav", overlay::hotkeys.toggleButtonNav },
 		};
 		const int n = static_cast<int>(sizeof(nb) / sizeof(nb[0]));
 		for (int i = 0; i < n; ++i) {
@@ -1667,7 +1741,6 @@ static void load_config() {
 			}
 		}
 	}
-	overlay::LoadBindsFile(); // press-to-capture binds override [hotkeys]
 
 	// Verbose diagnostic: dump the resolved hotkey codes so a "binds don't work"
 	// report can be checked against what actually parsed. Toggle-menu (Insert by
@@ -1691,6 +1764,10 @@ static void load_config() {
 	g_TweaksEnabled = config.GetBoolValue("tweaks", "enabled", false);
 	g_TweakEngineInterface = config.GetValue("tweaks", "engine_interface", "");
 	g_TweakClientCmdIndex = config.GetLongValue("tweaks", "clientcmd_index", 7);
+	if (g_TweakClientCmdIndex < 0 || g_TweakClientCmdIndex > 256) {
+		LogE("tweaks: clientcmd_index out of range - using 7");
+		g_TweakClientCmdIndex = 7;
+	}
 	g_TweakCommands.clear();
 	{
 		CSimpleIniA::TNamesDepend keys;
@@ -2055,7 +2132,9 @@ static void load_config() {
 	overlay::srPanelY = static_cast<int>(config.GetLongValue("speedrun", "panel_y", 12));
 	overlay::srBgAlpha = static_cast<float>(config.GetDoubleValue("speedrun", "bg_alpha", 0.35));
 	overlay::srScale = static_cast<float>(config.GetDoubleValue("speedrun", "scale", 1.0));
-	overlay::srHealthOffset = static_cast<unsigned int>(strtoul(config.GetValue("speedrun", "health_offset", ""), nullptr, 0));
+	if (overlay::srScale < 0.25f) overlay::srScale = 0.25f;
+	if (overlay::srScale > 4.0f) overlay::srScale = 4.0f;
+	overlay::srHealthOffset = static_cast<unsigned int>(strtoul(config.GetValue("speedrun", "health_offset", "0x210"), nullptr, 0));
 	overlay::srInReport = config.GetBoolValue("speedrun", "timer_in_report", true);
 	overlay::showHealthBar = config.GetBoolValue("health", "show_bar", false);
 	overlay::healthMax = static_cast<int>(config.GetLongValue("health", "max", 100));
@@ -2074,7 +2153,6 @@ static void load_config() {
 	}
 	// Drop the cached silhouette so a reload re-reads a swapped health.svg / bar_px.
 	overlay::ReleaseHealthTexture();
-	g_LogVerbose = config.GetBoolValue("log", "verbose", false);
 	overlay::watermark = config.GetBoolValue("watermark", "enabled", true);
 	overlay::watermarkCorner = static_cast<int>(config.GetLongValue("watermark", "corner", 3));
 	if (overlay::watermarkCorner < 0 || overlay::watermarkCorner > 3) overlay::watermarkCorner = 3;
@@ -2367,7 +2445,11 @@ void __fastcall InitMapStats(void* this_ptr) {
 	}
 
 	if (g_SuccessCountersEnabled) {
-		mod::counters::InitMapStats();
+		// Guarded: a C++ exception escaping into the game's own frame (e.g. from a
+		// hand-edited mapdata.txt with a missing/mistyped field) would terminate
+		// the game. Log it and carry on instead.
+		try { mod::counters::InitMapStats(); }
+		catch (const std::exception& e) { LogE(std::string("counters: map init failed (") + e.what() + ") - check mapdata.txt"); }
 	}
 
 	// ----- Run-origin detection (report validity), persisted in the save -----
@@ -2417,7 +2499,8 @@ void __fastcall InitMapStats(void* this_ptr) {
 	}
 
 	// End-of-game survey report (fires on the configured ending map).
-	MaybeGenerateSurveyReport(g_Engine->get_map_name());
+	try { MaybeGenerateSurveyReport(g_Engine->get_map_name()); }
+	catch (const std::exception& e) { LogE(std::string("report: generation failed (") + e.what() + ") - check mapdata.txt"); }
 
 	// Re-apply engine tweaks (cvars/commands the engine may reset between maps).
 	apply_tweaks();
@@ -2430,7 +2513,8 @@ int __fastcall StatSuccess(void* this_ptr, int, const int event_type, const int 
 	const int r = StatSuccess_orig(this_ptr, event_type, count, is_new);
 
 	if (g_SuccessCountersEnabled) {
-		mod::counters::StatSuccess(event_type, count, is_new);
+		try { mod::counters::StatSuccess(event_type, count, is_new); }
+		catch (const std::exception& e) { LogE(std::string("counters: stat update failed (") + e.what() + ")"); }
 	}
 	return r;
 }
@@ -2537,9 +2621,10 @@ HRESULT __stdcall EndScene(const LPDIRECT3DDEVICE9 pDevice) {
 		// loading a save: the counters live in Source's saved global entities, so
 		// re-running the read syncs the overlay to the loaded progress.
 		if (g_SuccessCountersEnabled) {
-			mod::counters::InitMapStats();
+			try { mod::counters::InitMapStats(); }
+			catch (const std::exception& e) { LogE(std::string("counters: re-read failed (") + e.what() + ") - check mapdata.txt"); }
 		}
-		g_LogWriter << "config reloaded via hotkey" << std::endl;
+		LogI("config reloaded via hotkey");
 	}
 
 	if (g_FunctionalCameraEnabled) {
@@ -2571,8 +2656,10 @@ HRESULT __stdcall EndScene(const LPDIRECT3DDEVICE9 pDevice) {
 	if (overlay::forceReportRequested) {
 		overlay::forceReportRequested = false;
 		const char* mn = g_Engine->get_map_name();
-		DoGenerateSurveyReport(mn ? mn : "DEBUG");
-		LogI("report: forced via debug_trigger key");
+		try {
+			DoGenerateSurveyReport(mn ? mn : "DEBUG");
+			LogI("report: forced via debug_trigger key");
+		} catch (const std::exception& e) { LogE(std::string("report: generation failed (") + e.what() + ")"); }
 	}
 
 	// Origin calibration hunt (no-op unless [camera] calibrate is set and unfound).
@@ -2597,8 +2684,13 @@ void MaybeRenderOverlay(LPDIRECT3DDEVICE9 pDevice) {
 	overlay::inMenu = g_Engine->is_in_main_menu() && !g_Engine->loading_screen_visible();
 
 	const bool binoWants = overlay::binoEnabled && !g_Engine->is_in_main_menu() && !g_Engine->loading_screen_visible();
+	// The button toolbar must stay reachable while the HUD is hidden, or "Hide all
+	// overlays" clicked from it could not be undone the same way.
+	const bool navWants = overlay::buttonNav && !g_Engine->is_in_main_menu() && !g_Engine->loading_screen_visible();
+	// The main-menu bind-keys button needs a frame even with the watermark off.
+	const bool menuWants = overlay::inMenu && (overlay::watermark || overlay::bindWizardButtonMenu || overlay::BindWizardActive());
 	if ((anyOverlay && overlay::shown && !g_Engine->is_in_main_menu() && !g_Engine->loading_screen_visible())
-		|| (overlay::watermark && overlay::inMenu) || binoWants) {
+		|| menuWants || binoWants || navWants) {
 		overlay::Render(Base::Data::hWindow, pDevice);
 	}
 }
@@ -2630,29 +2722,10 @@ LRESULT CALLBACK WndProc(const HWND hWnd, const UINT uMsg, const WPARAM wParam, 
 		return 0;
 	}
 
-	if (uMsg == WM_KEYDOWN && wParam == VK_DELETE) {
-		void* globalBills = g_Engine->CGlobalEntityList__FindEntityByName(nullptr, "env_global_bills");
-
-		g_LogWriter << "GlobalBills addr: " << globalBills << std::endl;
-
-		CINFRA_Player* pPlayer = reinterpret_cast<CINFRA_Player*>(
-			g_Engine->CGlobalEntityList__FindEntityByName(nullptr, "!player")
-		);
-		const CGlobalEntityList* pEntityList = g_Engine->server_entity_list();
-		g_LogWriter << "Player Entity " << pPlayer << std::endl;
-		g_LogWriter << "Entity List " << pEntityList << std::endl;
-
-		/*
-		for (int i = 0; i < NUM_ENT_ENTRIES; i++) {
-			CEntInfo info = pEntityList->m_EntPtrArray[i];
-
-			g_LogWriter << "Entity " << i << " class: " << info.m_iClassName << ", name: " << info.m_iName << std::endl;
-		}*/
-
-		g_LogWriter << "First weapon " << pEntityList->LookupEntity(&(pPlayer->m_Weapon0)) << std::endl;
-		g_LogWriter << "Second weapon " << pEntityList->LookupEntity(&(pPlayer->m_Weapon1)) << std::endl;
-		g_LogWriter << "Third weapon " << pEntityList->LookupEntity(&(pPlayer->m_Weapon2)) << std::endl;
-	}
+	// (A leftover debug block used to run here on every Delete keypress: it looked
+	// up the player and dereferenced it without a null check, so pressing Delete in
+	// the main menu / a loading screen - or binding Delete in the wizard there -
+	// crashed the game. Removed.)
 
 	return CallWindowProc(Base::Data::oWndProc, hWnd, uMsg, wParam, lParam);
 }

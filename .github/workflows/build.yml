@@ -1,0 +1,136 @@
+# Builds silta.dll on every push and pull request (downloadable from the run's
+# "Artifacts" box), and publishes a GitHub pre-release when a Silta* tag is pushed.
+# release.ps1 creates that tag for you; see BUILD.md > "Releasing".
+name: Build
+
+on:
+  push:
+    branches: [master]
+    tags: ['Silta*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version from overlay.h
+        id: ver
+        shell: pwsh
+        run: |
+          $m = Select-String -Path xinput1_3_wrapper/game/overlay.h -Pattern 'kVersion\s*=\s*"([^"]+)"'
+          if (-not $m) { throw 'kVersion not found in xinput1_3_wrapper/game/overlay.h' }
+          $v = $m.Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "SILTA $v"
+
+      # d3dx9.lib / d3dx9.h only ship in the legacy DirectX SDK (June 2010).
+      # Only its headers and x86 libs are extracted, then cached between runs.
+      - name: Cache DirectX SDK (June 2010)
+        id: dxcache
+        uses: actions/cache@v4
+        with:
+          path: C:\dxsdk
+          key: dxsdk-jun10-include-lib-x86
+
+      - name: Fetch DirectX SDK (June 2010)
+        if: steps.dxcache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'DXSDK_Jun10.exe'
+          $tmp = Join-Path $env:RUNNER_TEMP 'dx'
+          curl.exe -L --fail --retry 3 -o $exe https://download.microsoft.com/download/A/E/7/AE743F1F-632B-4809-87A9-AA1BB3458E31/DXSDK_Jun10.exe
+          if ($LASTEXITCODE -ne 0) { throw 'DirectX SDK download failed' }
+          7z x $exe DXSDK/Include "-o$tmp" -y | Out-Null
+          7z x $exe DXSDK/Lib/x86 "-o$tmp" -y | Out-Null
+          Move-Item (Join-Path $tmp 'DXSDK') 'C:\dxsdk'
+
+      - name: Point the build at the SDK
+        shell: pwsh
+        run: |
+          foreach ($f in 'C:\dxsdk\Include\d3dx9.h', 'C:\dxsdk\Lib\x86\d3dx9.lib') {
+            if (-not (Test-Path $f)) { throw "$f missing from the SDK extract" }
+          }
+          'DXSDK_DIR=C:\dxsdk\' >> $env:GITHUB_ENV
+
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: Build Release|Win32
+        run: msbuild FloorbInfraMod.sln /p:Configuration=Release /p:Platform=Win32 /m /nologo /verbosity:minimal
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $v   = '${{ steps.ver.outputs.version }}'
+          $dll = 'Bin\Win32\Release\silta.dll'
+          if (-not (Test-Path $dll)) { throw "$dll was not produced" }
+          $out = "dist\SILTA_$v"
+          New-Item -ItemType Directory -Force "$out\infra\addons" | Out-Null
+          Copy-Item $dll "$out\infra\"
+          Copy-Item addons\silta.vdf "$out\infra\addons\"
+          Copy-Item mapdata.txt "$out\"
+          Push-Location dist
+          7z a -t7z "SILTA_$v.7z" "SILTA_$v" | Out-Null
+          7z a -tzip "SILTA_$v.zip" "SILTA_$v" | Out-Null
+          Pop-Location
+          Get-ChildItem -Recurse dist | ForEach-Object { $_.FullName }
+
+      - name: Upload test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: SILTA_${{ steps.ver.outputs.version }}
+          path: dist/SILTA_${{ steps.ver.outputs.version }}/
+
+      - name: Keep the release archive for the release job
+        if: startsWith(github.ref, 'refs/tags/Silta')
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-archive
+          path: |
+            dist/SILTA_${{ steps.ver.outputs.version }}.7z
+            dist/SILTA_${{ steps.ver.outputs.version }}.zip
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/Silta')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-archive
+          path: dist
+
+      # Body = release-notes/<version>.md, followed by GitHub's generated list of
+      # merged pull requests and first-time contributors, so PR authors are credited
+      # automatically. Re-running the job updates the archive instead of failing.
+      - name: Publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          notes="release-notes/$VERSION.md"
+          archive7z="dist/SILTA_$VERSION.7z"
+          archivezip="dist/SILTA_$VERSION.zip"
+          if [ ! -f "$notes" ]; then
+            echo "::error::$notes is missing - add it and push the tag again"
+            exit 1
+          fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$archive7z" "$archivezip" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$archive7z" "$archivezip" \
+              --title "Silta $VERSION" \
+              --notes "$(cat "$notes")" \
+              --generate-notes \
+              --prerelease \
+              --verify-tag
+          fi

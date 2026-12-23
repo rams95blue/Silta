@@ -169,7 +169,7 @@ void mod::inventory::MapLoaded(const char *name) {
 
 	FindCameraAndFlashlightCounters(&flashlightBatteriesCounter, &cameraBatteriesCounter);
 
-	if (StrStrA(name, "tenements") != nullptr) {
+	if (name != nullptr && StrStrA(name, "tenements") != nullptr) {
 		CMathCounter* mathCounter = reinterpret_cast<CMathCounter*>(
 			Engine()->CGlobalEntityList__FindEntityByName(nullptr, "Opensewer_coins_counter")
 		);

@@ -1,0 +1,13 @@
+# Visual Studio build output / local state
+Bin/
+build/
+.vs/
+*.user
+*.suo
+*.ipch
+*.aps
+
+# Release packaging output
+dist/
+SILTA_*/
+*.7z

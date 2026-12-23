@@ -78,7 +78,32 @@ valid, it is used instead of the embedded data. This is the exact filename/locat
 uses, so any future updated `mapdata.txt` is a **drop-in** — and you can tweak counts without
 rebuilding the DLL. A ready-to-use copy is included in this repo.
 
+**INFRA Underground** is supported too — counts for the `ug_c1_m1_house` / `ug_c1_m2_underground` /
+`ug_c1_m3_tunnels` / `ug_c1_m4_cave` maps are built into the DLL and the bundled `mapdata.txt`
+(contributed by [@ActuallySandPotNoodles](https://github.com/ActuallySandPotNoodles)), so the
+counters work in the Underground campaign with or without the file. The cut bank map
+(`cutmap_bank`) has counts too, added by [@mw308](https://github.com/mw308). The end-of-game survey
+report only totals maps from the campaign you're finishing, so Underground counts never dilute a
+main-game report.
+
+## Requirements
+
+- **INFRA** on Windows (the mod is a 32-bit Source plugin).
+- **DirectX End-User Runtime (June 2010)** — SILTA uses `d3dx9_43.dll` from the legacy DirectX
+  runtime, which is **not** part of Windows and isn't installed by INFRA itself. Most people
+  already have it from other games; if you don't, SILTA won't load at all (no overlay, no
+  counters, as if the DLL weren't there). Install it once from Microsoft:
+  <https://www.microsoft.com/en-us/download/details.aspx?id=35>
+  (the web installer, `dxwebsetup.exe`, is enough — it only adds the missing legacy components
+  and does not change your DirectX version).
+- No Visual C++ Redistributable is needed — the DLL is built with a static runtime.
+
+If the overlay never appears, this is the first thing to check — then see **Known limitations**.
+
 ## Installation
+0. Download the latest `SILTA_x.xxx.7z` (or `.zip`) from the
+   [Releases page](https://github.com/rams95blue/Silta/releases) — it has the prebuilt `silta.dll`,
+   `addons/silta.vdf` and `mapdata.txt`, so there's nothing to build.
 1. Locate your INFRA installation folder (the folder with `infra.exe`) and go one level deeper into
    the `infra/` folder under it — the one that contains `gameinfo.txt`.
 2. Place the plugin files. With the included `.vdf` (whose `"file"` value is the bare
@@ -121,7 +146,7 @@ Everything below is configurable (or fully disableable) in `silta.ini`.
   game starts the morning of 08.08.2016 and crosses midnight into 09.08.2016 at `officeblackout`,
   so a reactor photo reads 09.08 (`[survey] date_auto`, on by default).
 - **EXIF metadata** — camera identity (IMAGE-IN / Crystal-shot by default, configurable via
-  `exif_make/model/software`), per-chapter in-world timestamp (+20 min per mission),
+  `exif_make/model/software`), in-world timestamp following INFRA's canon timeline,
   site description, N.C.G. asset tag, and **player coordinates** (comment + GPS tags anchored to
   Stolland's canonical Baltic position) out of the box (origin member at 0x2C baked in; `calibrate` remains as a recovery tool).
 - **Radiation corruption** — a photo taken in radiation has a dose-scaled chance of its saved
@@ -141,7 +166,8 @@ Everything below is configurable (or fully disableable) in `silta.ini`.
   sphere that keeps a zone asleep until you reach it. The reactor and the bunker (lab / demon
   core / uranium hangar) ship pre-surveyed.
 - **Ambient radiation** (`[radiation_ambient]`) — a map-wide random baseline outside zones, for
-  maps that are hot all over (roof, wasteland).
+  maps that are hot all over (roof, wasteland). On maps that use the game's geiger (e.g.
+  `infra_ee_wasteland`) the grain triggers automatically from the live reading.
 - Collect coordinates for your own maps with the `mark_position` hotkey (writes ZONE-MARK lines
   to `silta.log`); both config sections are heavily commented in `silta.ini`.
 
@@ -163,6 +189,13 @@ Everything below is configurable (or fully disableable) in `silta.ini`.
   Shows on toggle/drain then fades; the **upgraded** flashlight instead pins a fixed cosmetic
   "days left" readout while on. Three skins (default / subtle / custom colors), an optional
   timer on the subtle skin, numbers toggle.
+- **Button navigation** (`[ui] button_nav`) — an optional on-screen toolbar (Counters, Batteries,
+  Study, Contact, Notes, Sketch, Calc) plus an **Extra** menu holding the utility actions (edit
+  mode, reset positions, reload, hide all) and live toggles for the health bar, speedrun readouts,
+  hotkey tips and photo radiation grain — those write straight to `silta.ini` and reload, so they
+  stick. Hotkeys become optional entirely. It fades while the mouse is elsewhere
+  (`button_nav_idle_alpha`) and toggles on the fly with the `toggle_button_nav` key (End) or the
+  toolbar's "Keys mode" button; hotkeys can stay on as a secondary path or be turned off.
 - **Hotkey tip bar** — sorted F1..F12; **draggable overlays** (F11 unlock) with a curated
   default layout and positions saved across sessions; version watermark in the main menu.
 - **Health bar** — a Max-Payne-style Mark Siltanen silhouette that fills bottom-up as a mask,
@@ -187,9 +220,12 @@ Everything below is configurable (or fully disableable) in `silta.ini`.
 | F9 / F10 | Cycle counters / inventory corner |
 | F11 | Unlock (drag overlays) / lock |
 | F12 | Reset positions |
+| End | Switch between hotkeys and the on-screen button toolbar |
+| / | Clear `silta.log` |
 
-Every key is rebindable. There's also a `mark_position` hotkey (unbound by default) for
-surveying radiation-zone coordinates.
+Two more actions are **unbound by default** and can be assigned in `[hotkeys]` or the wizard:
+`mark_position` (logs map + coordinates, for defining radiation zones) and `dump_held` (logs the
+held item's identity). Every key is rebindable — see below.
 
 ### Rebinding (and why binds sometimes didn't stick)
 
@@ -226,7 +262,28 @@ marker in `silta.log`.
   keyboard-layout-proof **binding wizard**. Plus a hotkey audit (typing guard, `0` unbinds,
   duplicate-bind warnings, rebindable main key).
 
+## Credits
+
+SILTA is a merge and continuation of the community's INFRA tooling — see **Why a merge was
+needed** above. Particular thanks to:
+
+- **[@mw308](https://github.com/mw308)** — found and fixed the input bug behind most "the overlay
+  doesn't work / hotkeys do nothing" reports: SILTA picked its window with `EnumWindows()`, which
+  on many systems returns an overlay/proxy window (Steam, Discord, NVIDIA) instead of the game's,
+  so the hook attached to the wrong window. It now uses the D3D device's own focus window, and the
+  polling fallback accepts any window owned by the game process (PR #3); and counters for the cut
+  bank map (PR #4).
+- **[@ActuallySandPotNoodles](https://github.com/ActuallySandPotNoodles)** — INFRA Underground map
+  data for the success counters (PR #2), then built straight into the DLL's default data so it works
+  without `mapdata.txt` (PR #5).
+- **MrMagnetix** — the corrected map counts (the FIX) baked into the default data.
+
 ## Known limitations
+
+- **The mod does nothing / overlays never appear.** Two known causes: a missing **DirectX June 2010
+  runtime** (see Requirements above), or another `xinput1_3.dll` in the folder conflicting with the
+  plugin. Check `silta.log` next to `infra.exe` — if it doesn't exist at all, the DLL isn't being
+  loaded.
 
 - **Photo capture can fail after a save-load, death, or alt-tab, on some maps.** The camera
   reads the game's freeze-frame texture; when the game rebuilds its texture dictionary
@@ -243,4 +300,4 @@ marker in `silta.log`.
 - **Radiation dose isn't read from the game** — INFRA keeps the reactor's rising dose in map
   logic, not on the player, so the photo effect is driven by hand-placed zones / the geiger /
   a map-wide baseline rather than the exact in-game value. The wizard also shows layout-specific
-  keys (e.g. an ABNT `Ã`) by their hex code rather than a pretty name, though they bind fine.
+  keys (e.g. an ABNT `Ã`) by their hex code rather than a pretty name, though they bind fine.

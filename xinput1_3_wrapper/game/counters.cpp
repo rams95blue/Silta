@@ -5,7 +5,6 @@
 #include <sstream>
 #include <cstdlib>
 
-extern std::ofstream g_LogWriter;
 
 namespace mod {
 	namespace counters {
@@ -46,7 +45,7 @@ namespace mod {
 			// (Same filename/location the speedrun.com FIX instructs you to use.)
 			std::ifstream f("mapdata.txt");
 			if (!f.is_open()) {
-				g_LogWriter << "counters: no external mapdata.txt, using embedded (FIX-corrected) data" << std::endl;
+				LogI("counters: no external mapdata.txt, using embedded (FIX-corrected) data");
 				return;
 			}
 
@@ -56,11 +55,10 @@ namespace mod {
 			try {
 				nlohmann::json parsed = nlohmann::json::parse(ss.str());
 				g_active_mapdata = std::move(parsed);
-				g_LogWriter << "counters: loaded external mapdata.txt (" << g_active_mapdata.size() << " maps)" << std::endl;
+				LogI("counters: loaded external mapdata.txt (" + std::to_string(g_active_mapdata.size()) + " maps)");
 			}
 			catch (const std::exception& e) {
-				g_LogWriter << "counters: mapdata.txt failed to parse (" << e.what()
-					<< "), falling back to embedded data" << std::endl;
+				LogE(std::string("counters: mapdata.txt failed to parse (") + e.what() + "), falling back to embedded data");
 				g_active_mapdata = g_mapdata;
 			}
 		}
@@ -131,7 +129,12 @@ namespace mod {
 
 			std::string s = map_name;
 			transform(s.begin(), s.end(), s.begin(), ::tolower);
-			return current_mapdata[s][v];
+			// Read-only lookup: operator[] would insert null entries for maps that
+			// aren't in the data (custom maps, a trimmed mapdata.txt).
+			const nlohmann::json::const_iterator mit = current_mapdata.find(s);
+			if (mit == current_mapdata.end() || !mit->is_object()) return 0;
+			const nlohmann::json::const_iterator fit = mit->find(v);
+			return (fit != mit->end() && fit->is_number_integer()) ? fit->get<int>() : 0;
 		}
 
 		void update_gui_table(const int event_type, const char* map_name, const int value) {
@@ -140,7 +143,7 @@ namespace mod {
 			try {
 				max_value = get_max_value(event_type, map_name);
 			}
-			catch (std::exception e) {
+			catch (const std::exception&) {
 			}
 
 			// Map the event type to a display row index (Defects, Corruption,
@@ -240,13 +243,16 @@ namespace mod {
 			const int index = Engine()->GlobalEntity_AddEntity(spot_name.c_str(), map_name.c_str(), GLOBALESTATE::GLOBAL_OFF);
 
 			if (Engine()->GlobalEntity_GetState(index) == GLOBALESTATE::GLOBAL_ON) {
-				int num = mapdata[map_name]["camera_targets"];
-
+				// Tolerate a hand-edited mapdata.txt without this map / field.
+				nlohmann::json::iterator mit = mapdata.find(map_name);
+				if (mit == mapdata.end() || !mit->is_object()) return;
+				nlohmann::json::iterator fit = mit->find("camera_targets");
+				if (fit == mit->end() || !fit->is_number_integer()) return;
+				int num = fit->get<int>();
 				if (num > 0) {
 					--num;
 				}
-
-				mapdata[map_name]["camera_targets"] = num;
+				*fit = num;
 			}
 		}
 
@@ -389,7 +395,7 @@ namespace mod {
 
 			update_gui_table(event_type, map_name, value);
 
-			int line_idx = 0;
+			int line_idx = -1;
 
 			switch (event_type)
 			{
@@ -398,10 +404,12 @@ namespace mod {
 			case 2:	line_idx = 2; break;
 			case 4:	line_idx = 3; break;
 			case 5:	line_idx = 4; break;
-			default: break;
+			default: break; // 3 = mistakes: not a displayed row (used to blink Defects)
 			}
 
-			overlay::lines[line_idx].blinksLeft = 7;
+			if (line_idx >= 0 && line_idx < static_cast<int>(overlay::lines.size())) {
+				overlay::lines[line_idx].blinksLeft = 7;
+			}
 		}
 
 		// ----- Run-origin marker (report validity, persisted in the save) -----
@@ -451,8 +459,24 @@ namespace mod {
 				{ 5, "water_flow_meter_targets" },
 			};
 
+			// Only sum maps from the same campaign as the map the report runs on
+			// (prefix up to the first '_': "infra_", "ug_", "cutmap_"). Otherwise the
+			// main-game report also counted the INFRA Underground maps (and cut maps),
+			// whose targets a main-game run never visits - deflating every
+			// percentage and the study verdict.
+			std::string campaign;
+			{
+				const char* cmn = Engine()->get_map_name();
+				std::string cur = cmn ? cmn : "";
+				transform(cur.begin(), cur.end(), cur.begin(), ::tolower);
+				const size_t us = cur.find('_');
+				campaign = (us == std::string::npos) ? std::string("infra_") : cur.substr(0, us + 1);
+				if (campaign == "cutmap_" || campaign.empty()) campaign = "infra_";
+			}
+
 			for (nlohmann::json::iterator it = work.begin(); it != work.end(); ++it) {
 				const std::string mapkey = it.key();
+				if (mapkey.compare(0, campaign.size(), campaign) != 0) continue;
 				nlohmann::json& mv = it.value();
 				for (int idx = 0; idx < overlay::CategoryCount; ++idx) {
 					nlohmann::json::iterator fit = mv.find(kCat[idx].field);
